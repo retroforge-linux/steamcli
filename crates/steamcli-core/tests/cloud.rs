@@ -13,7 +13,7 @@ use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::UNIX_EPOCH;
-use steamcli_core::cloud::{self, Action, HomeDirs, Options, Prefer, Report};
+use steamcli_core::cloud::{self, Action, HomeDirs, Options, Prefer, Report, Selection};
 use steamcli_core::install::{self, Library};
 use steamcli_core::session::{self, Endpoint, Session};
 use steamcli_core::{Credentials, Error, library};
@@ -88,6 +88,18 @@ impl Env {
 
     async fn sync(&self, opts: &Options) -> Result<Report, Error> {
         cloud::sync(&self.session, &self.library, GAME, opts).await
+    }
+
+    async fn delete(&self, which: Selection, yes: bool) -> Result<Option<Report>, Error> {
+        cloud::delete(
+            &self.session,
+            &self.library,
+            GAME,
+            &which,
+            &self.opts(),
+            |_| yes,
+        )
+        .await
     }
 
     /// Where the game's API files are kept.
@@ -427,4 +439,80 @@ async fn a_games_only_save_is_not_deleted_from_the_cloud() {
     assert_eq!(action(&restored, "api.dat"), Action::Download);
     assert_eq!(read(&env.api("api.dat")), b"the only save");
     assert_eq!(env.cloud.get("api.dat").unwrap(), b"the only save");
+}
+
+#[tokio::test]
+async fn deleting_takes_files_off_both_sides_for_good() {
+    let env = env().await.synced().await;
+    let names = |n: &[&str]| Selection::Names(n.iter().map(|s| s.to_string()).collect());
+
+    let declined = env.delete(names(&[SLOT1]), false).await.unwrap();
+    let unknown = env.delete(names(&[SLOT1, "nope"]), true).await;
+    assert!(declined.is_none());
+    assert!(matches!(unknown, Err(Error::Config(_))), "{unknown:?}");
+    assert!(env.cloud.get(SLOT1).is_some() && env.docs("slot1").exists());
+
+    let done = env.delete(names(&[SLOT1]), true).await.unwrap().unwrap();
+    let after = env.sync(&env.opts()).await.unwrap();
+
+    assert_eq!(action(&done, SLOT1), Action::Delete);
+    assert!(env.cloud.get(SLOT1).is_none() && !env.docs("slot1").exists());
+    // Forgotten by the record: not brought back by the next sync.
+    assert!(
+        after.files.iter().all(|f| f.action == Action::InSync),
+        "{after:#?}"
+    );
+}
+
+#[tokio::test]
+async fn deleting_everything_is_only_done_here_once_the_cloud_has() {
+    let env = env().await.synced().await;
+    env.cloud.fail_batches(true);
+
+    let failed = env.delete(Selection::All, true).await;
+    env.cloud.fail_batches(false);
+    let all = env.delete(Selection::All, true).await.unwrap().unwrap();
+    let none = env.delete(Selection::All, true).await.unwrap().unwrap();
+
+    assert!(failed.is_err());
+    assert_eq!(all.count(Action::Delete), 4, "{all:#?}");
+    for name in [SLOT1, SLOT2, "api.dat", "local.dat"] {
+        assert!(env.cloud.get(name).is_none(), "{name}");
+    }
+    assert!(!env.docs("slot2").exists() && !env.api("local.dat").exists());
+    assert!(none.files.is_empty());
+}
+
+#[tokio::test]
+async fn a_half_done_delete_is_finished_by_another() {
+    let env = env().await.synced().await;
+    // As if Steam applied the delete, then failed the batch.
+    env.cloud.delete(SLOT1);
+    write(&env.docs("slot2"), b"slot two, not uploaded");
+    let name = |n: &str| Selection::Names(vec![n.to_string()]);
+    let mut shown = None;
+
+    let done = env.delete(name(SLOT1), true).await.unwrap().unwrap();
+    cloud::delete(
+        &env.session,
+        &env.library,
+        GAME,
+        &name(SLOT2),
+        &env.opts(),
+        |plan| {
+            shown = Some(plan.clone());
+            false
+        },
+    )
+    .await
+    .unwrap();
+
+    assert_eq!(action(&done, SLOT1), Action::Delete);
+    assert!(!env.docs("slot1").exists());
+    let slot2 = &shown.unwrap().files[0];
+    assert!(
+        slot2.reason.as_deref().unwrap().contains("never uploaded"),
+        "{slot2:?}"
+    );
+    assert!(env.docs("slot2").exists());
 }

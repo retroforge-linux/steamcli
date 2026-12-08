@@ -2,7 +2,7 @@
 
 use super::{Output, logon};
 use crate::cli::{AppsCommand, InfoArgs, ListArgs};
-use crate::format;
+use crate::format::{self, clean};
 use serde::Serialize;
 use std::fmt::Write;
 use steamcli_core::library::{self, AppInfo, ListFilter, appinfo::Depot};
@@ -89,12 +89,6 @@ fn column_width<'a>(values: impl Iterator<Item = &'a str>, header: &str) -> usiz
         .chain([header.len()])
         .max()
         .unwrap_or(0)
-}
-
-/// Text from Steam without control characters, so it can't send escape
-/// sequences to the terminal.
-fn clean(s: &str) -> String {
-    s.chars().filter(|c| !c.is_control()).collect()
 }
 
 fn truncate(s: &str, width: usize) -> String {

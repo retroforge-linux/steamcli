@@ -100,11 +100,12 @@ pub fn parse(app_id: u32, text: &str) -> Option<AppInfo> {
     // Tools and server entries can come without one: no name or type then.
     let empty = vdf::Obj::default();
     let common = info.obj("common").unwrap_or(&empty);
+    let kind = common.str("type").unwrap_or_default().to_lowercase();
     Some(AppInfo {
         app_id,
         name: common.str("name").unwrap_or("Unknown").to_string(),
-        kind: common.str("type").unwrap_or_default().to_lowercase(),
-        os_list: split_list(common.str("oslist")),
+        os_list: os_list(info.obj("common"), &kind),
+        kind,
         parent: common.u64("parent").map(|p| p as u32).filter(|&p| p != 0),
         install_dir: info
             .obj("config")
@@ -139,6 +140,21 @@ pub fn why_unreadable(text: &str) -> String {
             )
         }
         Ok(_) => "app info has no \"appinfo\" section".into(),
+    }
+}
+
+/// A game or application from before Steam listed platforms is a Windows
+/// one (as Steam takes it); other entries (DLC, music, tools) without a
+/// list have no platforms.
+fn os_list(common: Option<&vdf::Obj>, kind: &str) -> Vec<String> {
+    let Some(common) = common else {
+        return Vec::new();
+    };
+    let listed = split_list(common.str("oslist"));
+    if listed.is_empty() && matches!(kind, "game" | "application" | "demo") {
+        vec!["windows".to_string()]
+    } else {
+        listed
     }
 }
 
@@ -350,6 +366,12 @@ mod tests {
         assert_eq!(app.name, "Team Fortress 2");
         assert_eq!(app.kind, "game");
         assert_eq!(app.os_list, vec!["windows", "linux", "macos"]);
+        let old = r#""appinfo" { "common" { "name" "Counter-Strike" "type" "Game" } }"#;
+        assert_eq!(parse(10, old).unwrap().os_list, vec!["windows"]);
+        let music = r#""appinfo" { "common" { "name" "OST" "type" "Music" } }"#;
+        assert!(parse(12, music).unwrap().os_list.is_empty());
+        let tool = parse(11, r#""appinfo" { "config" { "installdir" "T" } }"#).unwrap();
+        assert!(tool.os_list.is_empty());
         assert_eq!(app.install_dir, "Team Fortress 2");
         assert_eq!(app.parent, None);
     }

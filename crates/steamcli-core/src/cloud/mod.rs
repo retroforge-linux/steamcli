@@ -8,6 +8,7 @@
 //! of every file on one side is no deletion, and a file is checked again
 //! right before it is overwritten.
 
+mod delete;
 mod diff;
 mod local;
 mod names;
@@ -15,6 +16,7 @@ mod places;
 mod remote;
 mod state;
 
+pub use delete::{Selection, delete};
 pub use diff::{Action, Prefer};
 pub use places::HomeDirs;
 pub use remote::Quota;

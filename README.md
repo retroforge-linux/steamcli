@@ -24,6 +24,7 @@ steamcli uninstall 440      # asks first; --yes to skip
 steamcli cloud list 440     # Cloud saves, here and in the Cloud, and what a sync would do
 steamcli cloud sync 440     # sync saves both ways: before and after playing
 steamcli cloud sync 440 --prefer remote   # settle files changed on both sides
+steamcli cloud delete 440 '%GameInstall%save.dat'   # delete files in the Cloud and here (asks; --all, --yes)
 ```
 
 `login` serves a page on `http://127.0.0.1:<port>/<random token>/` with a QR
@@ -37,7 +38,7 @@ The login is kept as a Steam refresh token, never the password:
 | Variable | Meaning |
 |---|---|
 | `STEAMCLI_TOKEN_STORE` | `auto` (default: desktop keyring, else file), `keyring` or `file` |
-| `STEAMCLI_CONFIG_DIR` | where `credentials.json` (mode 0600) goes; default `$XDG_CONFIG_HOME/steamcli` |
+| `STEAMCLI_CONFIG_DIR` | where `credentials.json` (mode 0600) and `cell` (Steam's region for this computer, to pick nearby servers) go; default `$XDG_CONFIG_HOME/steamcli` |
 | `STEAMCLI_PROXY` | `http://host:port` proxy for the Steam connection (downloads use the usual `HTTPS_PROXY`) |
 | `STEAMCLI_LIBRARY` | library folder, same as `--library` |
 
@@ -61,8 +62,8 @@ nothing until `--prefer local` or `--prefer remote` says which side wins;
 - a file missing because its whole folder is gone (a reinstalled game, a
   new Proton prefix) is restored, not deleted from the Cloud;
 - a deletion sent to the Cloud when none of its files are left here (or the
-  other way round) is a conflict, even for a game's only save; to remove
-  every Cloud save of a game, use Steam;
+  other way round) is a conflict, even for a game's only save; to delete
+  saves for good, use `cloud delete`;
 - in a conflict, a deletion never wins: the copy that still exists is kept;
 - a file is checked again just before it is overwritten or deleted, and if
   the game saved meanwhile it becomes a conflict;
@@ -132,7 +133,7 @@ Error `code`s: `usage` (exit 2), `not_logged_in`, `login_rejected`,
 `branch_password`, `no_content_servers`, `app_info_unreadable`,
 `download`, `network`, `auth`, `io`, `credential_store`, `no_home`,
 `invalid_argument`, `confirmation_required` (pass `--yes`; there are no
-prompts with `--json`), `declined`, `update_failed`, `no_cloud`,
+prompts with `--json`), `update_failed`, `no_cloud`,
 `cloud_conflict` (see below), `cloud` (a Cloud transfer failed),
 `internal` (a crash; exit 101), `error` (anything else). Warning `code`s:
 `apps_unreadable`, `app_info_unavailable`, `bad_install_record`,
@@ -141,13 +142,17 @@ prompts with `--json`), `declined`, `update_failed`, `no_cloud`,
 `cloud_quota_unavailable`, `cloud_scan_truncated` (more than 10,000 files
 match the save rules), `warning` (others).
 
-The `result` of `cloud list` and `cloud sync` has `app_id`, `name`, `os`,
+The `result` of `cloud list`, `cloud sync` and `cloud delete` has `app_id`, `name`, `os`,
 `dry_run`, `quota` (`cloud list`: `files`, `bytes`, `max_files`,
 `max_bytes`) and `files`: each with `name` (in the Cloud), `action`,
 `path` (here), `local` and `remote` (`size`, `time` in Unix seconds) and,
 when skipped (or a conflict made by the rules above), `reason`. `action` is `in_sync`, `download`, `upload`,
-`delete_local`, `delete_remote`, `conflict`, `forget` or `skip`; after a
-sync it says what was done. On `cloud_conflict`, run `cloud sync --dry-run`
+`delete_local`, `delete_remote`, `conflict`, `forget`, `skip`, or `delete`
+(`cloud delete`; with a `reason` if the copy here couldn't go); after a
+sync it says what was done. `cloud delete` with `--json` needs `--yes`
+(run `cloud list` first to show what there is); it asks with the files
+listed, a `reason` marking changes here never uploaded, and running it
+again finishes a delete that stopped half way. On `cloud_conflict`, run `cloud sync --dry-run`
 (or `cloud list`) to show the conflicting files with both versions, then
 sync again with `--prefer local` or `--prefer remote`.
 

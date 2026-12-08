@@ -4,7 +4,7 @@ use proto::*;
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let servers = net::directory::websocket_servers().await?;
+    let servers = net::directory::websocket_servers(None).await?;
     let (conn, _events) = net::Connection::connect(&servers[0]).await?;
     conn.send(
         net::emsg::CLIENT_HELLO,

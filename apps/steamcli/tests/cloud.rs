@@ -155,3 +155,33 @@ async fn conflicts_and_apps_without_cloud() {
     assert_eq!(std::fs::read(env.docs("slot1")).unwrap(), b"theirs");
     assert_eq!(last(&none.stdout, "error")["code"], "no_cloud");
 }
+
+#[tokio::test]
+async fn delete_asks_or_needs_yes() {
+    let env = env().await;
+    env.cloud.put(SLOT1, b"slot one", 1_700_000_000);
+    env.cloud.put(SLOT2, b"slot two", 1_700_000_000);
+    env.ok(&["cloud", "sync", "500"]).await;
+
+    let unasked = env.run(&["cloud", "delete", "500", SLOT1, "--json"]).await;
+    let deleted = env.ok(&["cloud", "delete", "500", SLOT1, "--yes"]).await;
+    let all = env
+        .run(&["cloud", "delete", "500", "--all", "--yes", "--json"])
+        .await;
+    let usage = env.run(&["cloud", "delete", "500"]).await;
+
+    assert_eq!(
+        last(&unasked.stdout, "error")["code"],
+        "confirmation_required"
+    );
+    assert_eq!(
+        deleted.trim(),
+        "Tiny Game: 1 file deleted from Steam Cloud and here."
+    );
+    assert_eq!(last(&all.stdout, "result")["command"], "cloud delete");
+    assert_eq!(result(&all.stdout)["files"][0]["name"], SLOT2);
+    assert_eq!(result(&all.stdout)["files"][0]["action"], "delete");
+    assert!(env.cloud.get(SLOT1).is_none() && env.cloud.get(SLOT2).is_none());
+    assert!(!env.docs("slot1").exists() && !env.docs("slot2").exists());
+    assert_eq!(usage.status.code(), Some(2));
+}

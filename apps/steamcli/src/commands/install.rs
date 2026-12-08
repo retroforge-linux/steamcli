@@ -6,7 +6,6 @@ use crate::{events, format, progress};
 use serde::Serialize;
 use std::collections::HashSet;
 use std::fmt::Write as _;
-use std::io::{BufRead, IsTerminal, Write as _};
 use std::path::PathBuf;
 use std::sync::Arc;
 use steamcli_core::install::{self, AppState, Library, Options, Outcome};
@@ -48,18 +47,19 @@ async fn run_one(
     opts: &Options,
     interrupt: &progress::Interrupt,
 ) -> steamcli_core::Result<Outcome> {
-    let name = library
-        .app_state(app_id)
-        .ok()
-        .flatten()
-        .map_or_else(|| format!("app {app_id}"), |s| s.name);
+    let app = library::app_info(&online.session, app_id)
+        .await?
+        .ok_or(steamcli_core::Error::UnknownApp(app_id))?;
     let progress = Arc::new(depot::Progress::default());
-    let subject = progress::Subject { app_id, name };
+    let subject = progress::Subject {
+        app_id,
+        name: app.name.clone(),
+    };
     let _display = progress::Display::start(subject, progress.clone(), interrupt);
-    install::install(
+    install::install_app(
         &online.session,
         library,
-        app_id,
+        &app,
         &online.owned,
         opts,
         progress,
@@ -183,8 +183,9 @@ fn describe(o: &Outcome, verb: Verb) -> String {
         let repaired = o.files - o.unchanged_files;
         let _ = write!(
             s,
-            "Verified {}: {} files checked, {repaired} repaired.",
-            o.name, o.files
+            "Verified {}: {} checked, {repaired} repaired.",
+            o.name,
+            format::files(o.files as u64)
         );
     } else {
         let done = if verb == Verb::Install {
@@ -220,10 +221,9 @@ pub fn uninstall(args: &UninstallArgs, library: Library, out: Output) -> anyhow:
         .ok_or(steamcli_core::Error::NotInstalled(args.app_id))?;
     let dir = library.app_entry(&state.install_dir)?;
     if !args.yes && !confirm(&state, &dir, out.json)? {
-        return Err(events::coded(
-            "declined",
-            format!("{} was not removed", state.name),
-        ));
+        // A choice, not a failure.
+        eprintln!("Kept {}.", state.name);
+        return Ok(());
     }
     let removed = install::uninstall(&library, args.app_id)?;
     out.result(
@@ -234,22 +234,44 @@ pub fn uninstall(args: &UninstallArgs, library: Library, out: Output) -> anyhow:
 
 /// Ask on the terminal; never with `--json` or without a terminal.
 fn confirm(state: &AppState, dir: &std::path::Path, json: bool) -> anyhow::Result<bool> {
-    if json || !std::io::stdin().is_terminal() {
-        return Err(events::coded(
-            "confirmation_required",
-            format!("add --yes to remove {} without asking", state.name),
-        ));
-    }
-    eprint!(
-        "Remove {} ({}) from {}? [y/N] ",
+    let hint = format!("add --yes to remove {} without asking", state.name);
+    super::can_ask(json, hint)?;
+    super::ask(&format!(
+        "Remove {} ({}) from {}?",
         state.name,
-        format::size(state.size_on_disk),
+        size_note(state, dir),
         dir.display()
-    );
-    let _ = std::io::stderr().flush();
-    let mut answer = String::new();
-    std::io::stdin().lock().read_line(&mut answer)?;
-    Ok(matches!(answer.trim(), "y" | "Y" | "yes"))
+    ))
+}
+
+/// The size Steam records once an install is complete; before that, what
+/// is on disk so far.
+fn size_note(state: &AppState, dir: &std::path::Path) -> String {
+    if state.complete {
+        format::size(state.size_on_disk)
+    } else {
+        format!("unfinished, {} so far", format::size(disk_usage(dir)))
+    }
+}
+
+/// Bytes in the files under `dir` (links not followed).
+fn disk_usage(dir: &std::path::Path) -> u64 {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return 0;
+    };
+    entries
+        .flatten()
+        .filter_map(|e| Some((e.file_type().ok()?, e)))
+        .map(|(kind, e)| {
+            if kind.is_dir() {
+                disk_usage(&e.path())
+            } else if kind.is_file() {
+                e.metadata().map_or(0, |m| m.len())
+            } else {
+                0
+            }
+        })
+        .sum()
 }
 
 pub fn installed(library: Library, out: Output) -> anyhow::Result<()> {
@@ -296,6 +318,32 @@ fn installed_table(apps: &[AppState], library: &Library) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn unfinished_installs_show_what_is_on_disk() {
+        let tmp = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(tmp.path().join("bin")).unwrap();
+        std::fs::write(tmp.path().join("a"), [0; 1000]).unwrap();
+        std::fs::write(tmp.path().join("bin/b"), [0; 1048]).unwrap();
+        std::os::unix::fs::symlink("/usr", tmp.path().join("link")).unwrap();
+        let mut state = steamcli_core::install::AppState {
+            app_id: 1,
+            name: "G".into(),
+            install_dir: "G".into(),
+            build_id: 1,
+            size_on_disk: 0,
+            last_updated: 0,
+            depots: Vec::new(),
+            branch: "public".into(),
+            language: "english".into(),
+            os: "linux".into(),
+            complete: false,
+        };
+        assert_eq!(size_note(&state, tmp.path()), "unfinished, 2.0 KiB so far");
+        state.complete = true;
+        state.size_on_disk = 3 << 20;
+        assert_eq!(size_note(&state, tmp.path()), "3.0 MiB");
+    }
 
     fn outcome() -> Outcome {
         Outcome {

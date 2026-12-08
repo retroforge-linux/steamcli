@@ -87,16 +87,29 @@ pub async fn install(
     opts: &Options,
     progress: Arc<depot::Progress>,
 ) -> Result<Outcome> {
-    let _lock = library.lock(app_id)?;
     let app = library::app_info(session, app_id)
         .await?
         .ok_or(Error::UnknownApp(app_id))?;
+    install_app(session, library, &app, owned, opts, progress).await
+}
+
+/// [`install`], for an app whose info is at hand.
+pub async fn install_app(
+    session: &Session,
+    library: &Library,
+    app: &AppInfo,
+    owned: &HashSet<u32>,
+    opts: &Options,
+    progress: Arc<depot::Progress>,
+) -> Result<Outcome> {
+    let app_id = app.app_id;
+    let _lock = library.lock(app_id)?;
     let existing = library.app_state(app_id)?;
-    let plan = plan::plan(&app, existing.as_ref(), owned, opts)?;
+    let plan = plan::plan(app, existing.as_ref(), owned, opts)?;
     let job = Job {
         session,
         library,
-        app: &app,
+        app,
         dir: library.app_dir(&plan.install_dir)?,
         plan: &plan,
         existing: existing.as_ref(),

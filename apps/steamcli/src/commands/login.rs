@@ -27,7 +27,10 @@ struct LoggedIn {
 pub async fn run(args: &LoginArgs, out: Output) -> anyhow::Result<()> {
     let store = token_store().await?;
     let guard_data = saved_guard_data(&store).await;
-    let (conn, _events) = session::connect(&Endpoint::from_env()).await?;
+    let cell = steamcli_core::paths::config_dir()
+        .ok()
+        .and_then(|dir| session::saved_cell(&dir));
+    let (conn, _events) = session::connect(&Endpoint::from_env(cell)).await?;
 
     let (in_tx, in_rx) = mpsc::channel(8);
     let (st_tx, st_rx) = watch::channel(Status::Working);

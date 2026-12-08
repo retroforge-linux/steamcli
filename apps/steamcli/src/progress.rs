@@ -4,9 +4,9 @@
 //! time); a second Ctrl-C quits at once.
 
 use crate::events::{self, Event};
-use crate::format;
+use crate::{format, logs};
 use depot::{Phase, Progress};
-use std::io::{IsTerminal, Write};
+use std::io::IsTerminal;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
@@ -107,9 +107,7 @@ impl Drop for Display {
     fn drop(&mut self) {
         self.ticker.abort();
         if self.mode == Mode::Terminal {
-            // Clear the status line.
-            eprint!("\r\x1b[2K");
-            let _ = std::io::stderr().flush();
+            logs::clear_status();
         }
     }
 }
@@ -122,7 +120,7 @@ async fn stop_on_ctrl_c(mut sigint: Signal, stop: Arc<AtomicBool>, json: bool) {
     if json {
         events::emit(&Event::Stopping);
     } else {
-        eprintln!("\nStopping after the chunks in flight… (Ctrl-C again to quit now)");
+        logs::print_line("Stopping after the chunks in flight… (Ctrl-C again to quit now)");
     }
     if sigint.recv().await.is_some() {
         if json {
@@ -150,10 +148,7 @@ async fn tick(subject: Subject, progress: Arc<Progress>, stop: Arc<AtomicBool>, 
         let speed = speed(&samples);
         match mode {
             Mode::Json => events::emit(&Event::Progress(event(&subject, &progress, speed))),
-            Mode::Terminal => {
-                eprint!("\r\x1b[2K{}", status_line(&subject.name, &progress, speed));
-                let _ = std::io::stderr().flush();
-            }
+            Mode::Terminal => logs::show_status(&status_line(&subject.name, &progress, speed)),
             Mode::Log if now.duration_since(last_log) >= LOG_TICK => {
                 eprintln!("{}", status_line(&subject.name, &progress, speed));
                 last_log = now;

@@ -6,6 +6,7 @@ use crate::{Error, Result};
 use net::connection::Events;
 use net::{Connection, Packet, emsg, eresult};
 use proto::*;
+use std::path::Path;
 use std::time::Duration;
 use tokio::task::JoinHandle;
 
@@ -25,26 +26,53 @@ const HEARTBEAT_MAX_SECS: i32 = 60;
 /// Where to find a CM server.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Endpoint {
-    /// Ask Steam's public directory (normal use).
-    Directory,
+    /// Ask Steam's public directory (normal use), for servers near the
+    /// cell (Steam's region for this computer) when one is known.
+    Directory { cell_id: Option<u32> },
     /// A fixed WebSocket URL, from `STEAMCLI_CM_URL` (tests, debugging).
     Url(String),
 }
 
 impl Endpoint {
-    pub fn from_env() -> Self {
+    /// `STEAMCLI_CM_URL`, else the directory (near `cell_id`).
+    pub fn from_env(cell_id: Option<u32>) -> Self {
         match std::env::var("STEAMCLI_CM_URL") {
             Ok(url) if !url.trim().is_empty() => Self::Url(url.trim().to_string()),
-            _ => Self::Directory,
+            _ => Self::Directory { cell_id },
         }
     }
+}
+
+/// Where the cell from the last logon is kept, in the config folder.
+const CELL_FILE: &str = "cell";
+
+/// The cell Steam gave at the last logon, if any.
+pub fn saved_cell(config_dir: &Path) -> Option<u32> {
+    std::fs::read_to_string(config_dir.join(CELL_FILE))
+        .ok()?
+        .trim()
+        .parse()
+        .ok()
+        .filter(|&cell| cell != 0)
+}
+
+/// Keep the cell Steam gave at logon, for the next connection.
+pub fn save_cell(config_dir: &Path, cell_id: u32) -> Result<()> {
+    let path = config_dir.join(CELL_FILE);
+    let tmp = config_dir.join(format!("{CELL_FILE}.tmp"));
+    std::fs::create_dir_all(config_dir)
+        .and_then(|()| std::fs::write(&tmp, cell_id.to_string()))
+        .and_then(|()| std::fs::rename(&tmp, &path))
+        .map_err(|e| crate::install::layout::io_error(&path, e))
 }
 
 /// Open a connection and say hello. Not logged on yet: good for the
 /// `Authentication` service, then [`Session::logon`].
 pub async fn connect(endpoint: &Endpoint) -> Result<(Connection, Events)> {
     let (conn, events) = match endpoint {
-        Endpoint::Directory => connect_any(&net::directory::websocket_servers().await?).await?,
+        Endpoint::Directory { cell_id } => {
+            connect_any(&net::directory::websocket_servers(*cell_id).await?).await?
+        }
         Endpoint::Url(url) => {
             check_url(url)?;
             tracing::warn!(
@@ -295,8 +323,22 @@ mod tests {
     fn endpoint_defaults_to_directory() {
         // STEAMCLI_CM_URL is never set in the test environment.
         if std::env::var_os("STEAMCLI_CM_URL").is_none() {
-            assert_eq!(Endpoint::from_env(), Endpoint::Directory);
+            assert_eq!(
+                Endpoint::from_env(Some(7)),
+                Endpoint::Directory { cell_id: Some(7) }
+            );
         }
+    }
+
+    #[test]
+    fn remembers_the_cell() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("config");
+        assert_eq!(saved_cell(&dir), None);
+        save_cell(&dir, 14).unwrap();
+        assert_eq!(saved_cell(&dir), Some(14));
+        std::fs::write(dir.join(CELL_FILE), "0").unwrap();
+        assert_eq!(saved_cell(&dir), None);
     }
 
     #[tokio::test]

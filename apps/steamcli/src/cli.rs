@@ -56,6 +56,9 @@ pub enum CloudCommand {
     List(CloudArgs),
     /// Sync a game's saves both ways: run it before and after playing.
     Sync(SyncArgs),
+    /// Delete files from Steam Cloud and from this computer (a sync never
+    /// deletes a game's last save; this does).
+    Delete(DeleteArgs),
 }
 
 #[derive(Debug, Args)]
@@ -81,6 +84,21 @@ pub struct SyncArgs {
     /// Only show what would change.
     #[arg(long)]
     pub dry_run: bool,
+}
+
+#[derive(Debug, Args)]
+pub struct DeleteArgs {
+    #[command(flatten)]
+    pub target: CloudArgs,
+    /// Cloud names, as `cloud list` shows them (quote them).
+    #[arg(required_unless_present = "all", conflicts_with = "all")]
+    pub names: Vec<String>,
+    /// Every file the game keeps in Steam Cloud.
+    #[arg(long)]
+    pub all: bool,
+    /// Don't ask for confirmation.
+    #[arg(short, long)]
+    pub yes: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, clap::ValueEnum)]

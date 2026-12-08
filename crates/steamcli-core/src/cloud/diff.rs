@@ -26,6 +26,8 @@ pub enum Action {
     Forget,
     /// It has no place on this computer (see the reason): left alone.
     Skip,
+    /// `cloud delete`: taken out of the Cloud and off this computer.
+    Delete,
 }
 
 /// Which side wins conflicts.

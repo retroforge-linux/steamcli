@@ -157,18 +157,16 @@ async fn terminal_login_with_password_and_code() {
     let env = env().await;
     let mut cmd = env.command(&["login", "--terminal", "--json"]);
     cmd.stdin(Stdio::piped());
-    // A wrong password first: the prompt asks again.
-    let input = format!("alice\nwrong\nalice\n{PASSWORD}\n{CODE}\n");
 
+    // Like a frontend: each answer once Steam's state asks for it. A wrong
+    // password first: the prompt asks again.
     let out = tokio::task::spawn_blocking(move || {
-        use std::io::Write;
         let mut child = cmd.spawn().unwrap();
-        // Keep stdin open (not EOF) until the login is done: closing it
-        // would cancel the prompts.
-        let mut stdin = child.stdin.take().unwrap();
-        stdin.write_all(input.as_bytes()).unwrap();
-        let out = wait_with_timeout(child, LOGIN_TIMEOUT);
-        drop(stdin);
+        let stdin = child.stdin.take().unwrap();
+        let stdout = child.stdout.take().unwrap();
+        let answering = std::thread::spawn(move || answer_login(stdout, stdin));
+        let mut out = wait_with_timeout(child, LOGIN_TIMEOUT);
+        out.stdout = answering.join().unwrap();
         out
     })
     .await
@@ -265,6 +263,29 @@ async fn web_login_by_qr_scan() {
     assert!(out.0.success());
     assert!(out.1.contains("Logged in as qruser"), "{}", out.1);
     assert!(env.credentials_file().exists());
+}
+
+/// Reads the login events, writes the answers they ask for; returns what
+/// was read. Stdin stays open (closing it would cancel the prompts) until
+/// stdout ends.
+fn answer_login(stdout: std::process::ChildStdout, mut stdin: std::process::ChildStdin) -> Vec<u8> {
+    use std::io::{BufRead, Write};
+    let mut seen = Vec::new();
+    for line in std::io::BufReader::new(stdout).lines() {
+        let line = line.unwrap();
+        seen.extend_from_slice(line.as_bytes());
+        seen.push(b'\n');
+        let event: serde_json::Value = serde_json::from_str(&line).unwrap_or_default();
+        let status = &event["status"];
+        let answer = match (status["state"].as_str(), status["error"].is_string()) {
+            (Some("waiting"), false) => "alice\nwrong\n".to_string(),
+            (Some("waiting"), true) => format!("alice\n{PASSWORD}\n"),
+            (Some("need_code"), false) => format!("{CODE}\n"),
+            _ => continue,
+        };
+        stdin.write_all(answer.as_bytes()).unwrap();
+    }
+    seen
 }
 
 fn wait_with_timeout(mut child: Child, timeout: Duration) -> Output {

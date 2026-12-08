@@ -2,6 +2,7 @@ mod cli;
 mod commands;
 mod events;
 mod format;
+mod logs;
 mod progress;
 
 use clap::Parser;
@@ -12,7 +13,7 @@ use std::io::Write;
 #[tokio::main]
 async fn main() {
     let cli = Cli::try_parse().unwrap_or_else(|e| usage_error(e));
-    init_logging(cli.verbose, cli.json);
+    logs::init(cli.verbose, cli.json);
     if cli.json {
         events::report_panics();
         if !handles_interrupts(&cli.command) {
@@ -137,33 +138,8 @@ fn command_name(command: &Command) -> &'static str {
         Command::Installed => "installed",
         Command::Cloud(cli::CloudCommand::List(_)) => "cloud list",
         Command::Cloud(cli::CloudCommand::Sync(_)) => "cloud sync",
+        Command::Cloud(cli::CloudCommand::Delete(_)) => "cloud delete",
     }
-}
-
-/// Logs on stderr. With `--json`, warnings also become `warning` events on
-/// stdout, and stderr stays quiet unless `-v` or RUST_LOG asks for logs.
-fn init_logging(verbose: u8, json: bool) {
-    use tracing_subscriber::Layer;
-    use tracing_subscriber::filter::LevelFilter;
-    use tracing_subscriber::layer::SubscriberExt;
-    use tracing_subscriber::util::SubscriberInitExt;
-    let default = match (verbose, json) {
-        (0, true) => "off",
-        (0, false) => "warn",
-        (1, _) => "info",
-        _ => "debug",
-    };
-    let filter = tracing_subscriber::EnvFilter::try_from_default_env()
-        .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new(default));
-    let logs = tracing_subscriber::fmt::layer()
-        .with_writer(std::io::stderr)
-        .with_target(false)
-        .with_filter(filter);
-    let warnings = json.then(|| events::Warnings.with_filter(LevelFilter::WARN));
-    tracing_subscriber::registry()
-        .with(logs)
-        .with(warnings)
-        .init();
 }
 
 /// 130 for a cancelled login or a stopped download (like a shell's

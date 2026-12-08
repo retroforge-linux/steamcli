@@ -1,27 +1,90 @@
-//! `cloud list` and `cloud sync`.
+//! `cloud list`, `cloud sync` and `cloud delete`.
 
 use super::{Output, logon};
-use crate::cli::{CloudArgs, CloudCommand, Side, SyncArgs};
+use crate::cli::{CloudArgs, CloudCommand, DeleteArgs, Side, SyncArgs};
 use crate::format::{self, clean};
 use std::fmt::Write as _;
-use steamcli_core::cloud::{self, Action, FileReport, Options, Prefer, Report, Version};
+use steamcli_core::cloud::{self, Action, FileReport, Options, Prefer, Report, Selection, Version};
 use steamcli_core::install::Library;
 
 pub async fn run(cmd: &CloudCommand, library: Library, out: Output) -> anyhow::Result<()> {
+    if let CloudCommand::Delete(a) = cmd
+        && !a.yes
+    {
+        super::can_ask(
+            out.json,
+            "add --yes to delete Cloud files without asking".into(),
+        )?;
+    }
     let session = logon().await?;
     let report = match cmd {
-        CloudCommand::List(a) => cloud::list(&session, &library, a.app_id, &options(a)).await,
-        CloudCommand::Sync(a) => {
-            cloud::sync(&session, &library, a.target.app_id, &sync_options(a)).await
-        }
+        CloudCommand::List(a) => cloud::list(&session, &library, a.app_id, &options(a))
+            .await
+            .map(Some),
+        CloudCommand::Sync(a) => cloud::sync(&session, &library, a.target.app_id, &sync_options(a))
+            .await
+            .map(Some),
+        CloudCommand::Delete(a) => delete(&session, &library, a).await,
     };
     session.log_off().await;
-    let report = report?;
+    let Some(report) = report? else {
+        eprintln!("Nothing deleted.");
+        return Ok(());
+    };
     let text = match cmd {
         CloudCommand::List(_) => listing(&report),
         CloudCommand::Sync(_) => summary(&report),
+        CloudCommand::Delete(_) => deleted(&report),
     };
     out.result(&report, &text)
+}
+
+async fn delete(
+    session: &steamcli_core::Session,
+    library: &Library,
+    args: &DeleteArgs,
+) -> steamcli_core::Result<Option<Report>> {
+    let which = if args.all {
+        Selection::All
+    } else {
+        Selection::Names(args.names.clone())
+    };
+    let opts = options(&args.target);
+    // The prompt waits on the terminal: off the async workers.
+    let confirm = |plan: &Report| args.yes || tokio::task::block_in_place(|| ask_delete(plan));
+    cloud::delete(session, library, args.target.app_id, &which, &opts, confirm).await
+}
+
+/// The files, then the question. A failed read is a no.
+fn ask_delete(plan: &Report) -> bool {
+    for f in &plan.files {
+        match &f.reason {
+            Some(why) => eprintln!("  {}  ({})", clean(&f.name), clean(why)),
+            None => eprintln!("  {}", clean(&f.name)),
+        }
+    }
+    let question = format!(
+        "Delete {} of {} from Steam Cloud and from this computer?",
+        format::files(plan.files.len() as u64),
+        clean(&plan.name)
+    );
+    super::ask(&question).unwrap_or(false)
+}
+
+fn deleted(r: &Report) -> String {
+    let name = clean(&r.name);
+    if r.files.is_empty() {
+        return format!("{name}: nothing in Steam Cloud.");
+    }
+    let mut s = format!(
+        "{name}: {} deleted from Steam Cloud and here.",
+        format::files(r.files.len() as u64)
+    );
+    for f in r.files.iter().filter(|f| f.reason.is_some()) {
+        let reason = f.reason.as_deref().unwrap_or_default();
+        let _ = write!(s, "\n{}: {}", clean(&f.name), clean(reason));
+    }
+    s
 }
 
 fn options(args: &CloudArgs) -> Options {
@@ -53,8 +116,8 @@ fn listing(r: &Report) -> String {
     if let Some(q) = &r.quota {
         let _ = write!(
             s,
-            "\n{} files, {} of {} used",
-            q.files,
+            "\n{}, {} of {} used",
+            format::files(q.files),
             format::size(q.bytes),
             format::size(q.max_bytes)
         );
@@ -120,6 +183,7 @@ fn status(action: Action) -> &'static str {
         Action::Conflict => "CONFLICT",
         Action::Forget => "gone",
         Action::Skip => "skipped",
+        Action::Delete => "deleted",
     }
 }
 
@@ -144,7 +208,10 @@ fn summary(r: &Report) -> String {
         .collect();
     let name = clean(&r.name);
     let mut s = if parts.is_empty() {
-        format!("{name}: in sync ({} files).", r.count(Action::InSync))
+        format!(
+            "{name}: in sync ({}).",
+            format::files(r.count(Action::InSync) as u64)
+        )
     } else if r.dry_run {
         format!("{name}: {} (dry run: nothing changed).", parts.join(", "))
     } else {
@@ -207,7 +274,25 @@ mod tests {
             "Tiny[31m Game: 1 changed on both sides (dry run: nothing changed)."
         );
         let level = report(vec![file("a", Action::InSync)], false);
-        assert_eq!(summary(&level), "Tiny[31m Game: in sync (1 files).");
+        assert_eq!(summary(&level), "Tiny[31m Game: in sync (1 file).");
+    }
+
+    #[test]
+    fn deletions() {
+        let mut r = report(
+            vec![file("a", Action::Delete), file("b", Action::Delete)],
+            false,
+        );
+        assert_eq!(
+            deleted(&r),
+            "Tiny[31m Game: 2 files deleted from Steam Cloud and here."
+        );
+        r.files[1].reason = Some("deleted from the Cloud, but not here: busy".into());
+        assert!(deleted(&r).ends_with("\nb: deleted from the Cloud, but not here: busy"));
+        assert_eq!(
+            deleted(&report(Vec::new(), false)),
+            "Tiny[31m Game: nothing in Steam Cloud."
+        );
     }
 
     #[test]

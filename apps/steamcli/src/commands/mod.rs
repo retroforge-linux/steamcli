@@ -55,12 +55,41 @@ pub async fn token_store() -> anyhow::Result<Arc<dyn TokenStore>> {
     .await
 }
 
+/// Asking needs a terminal, and never happens with `--json`; `hint` says
+/// how to go without (`--yes`).
+pub fn can_ask(json: bool, hint: String) -> anyhow::Result<()> {
+    use std::io::IsTerminal;
+    if json || !std::io::stdin().is_terminal() {
+        return Err(crate::events::coded("confirmation_required", hint));
+    }
+    Ok(())
+}
+
+/// `question [y/N]` on stderr: yes only for `y` or `yes`.
+pub fn ask(question: &str) -> anyhow::Result<bool> {
+    use std::io::{BufRead, Write};
+    eprint!("{question} [y/N] ");
+    let _ = std::io::stderr().flush();
+    let mut answer = String::new();
+    std::io::stdin().lock().read_line(&mut answer)?;
+    Ok(matches!(answer.trim().to_lowercase().as_str(), "y" | "yes"))
+}
+
 /// Connect and log on with the saved login.
 pub async fn logon() -> anyhow::Result<Session> {
     let store = token_store().await?;
     let creds = blocking(move || Ok(store.load()?))
         .await?
         .ok_or(steamcli_core::Error::NotLoggedIn)?;
-    let (conn, events) = session::connect(&Endpoint::from_env()).await?;
-    Ok(Session::logon(conn, events, &creds).await?)
+    let config = steamcli_core::paths::config_dir()?;
+    let cell = session::saved_cell(&config);
+    let (conn, events) = session::connect(&Endpoint::from_env(cell)).await?;
+    let session = Session::logon(conn, events, &creds).await?;
+    if session.cell_id != 0 && cell != Some(session.cell_id) {
+        // Only a hint for next time: a failure costs nothing but distance.
+        if let Err(e) = session::save_cell(&config, session.cell_id) {
+            tracing::debug!("not keeping Steam's cell: {e}");
+        }
+    }
+    Ok(session)
 }

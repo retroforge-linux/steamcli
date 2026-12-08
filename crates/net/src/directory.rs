@@ -4,7 +4,7 @@ use crate::{Error, Result};
 use serde::Deserialize;
 
 const DIRECTORY: &str =
-    "https://api.steampowered.com/ISteamDirectory/GetCMListForConnect/v1/?cellid=0&format=json";
+    "https://api.steampowered.com/ISteamDirectory/GetCMListForConnect/v1/?format=json";
 
 /// Fallback servers if the directory itself is unreachable.
 const FALLBACK: &[&str] = &[
@@ -28,10 +28,19 @@ struct Server {
     kind: String,
 }
 
-/// WebSocket CM endpoints (`host:port`), best first. Falls back to a few
-/// well-known servers when the directory can't be reached.
-pub async fn websocket_servers() -> Result<Vec<String>> {
-    pick(fetch(DIRECTORY).await)
+/// WebSocket CM endpoints (`host:port`), best first: near `cell_id`
+/// (Steam's region for this computer, from an earlier logon), else near
+/// this computer's address. Falls back to a few well-known servers when
+/// the directory can't be reached.
+pub async fn websocket_servers(cell_id: Option<u32>) -> Result<Vec<String>> {
+    pick(fetch(&directory_url(cell_id)).await)
+}
+
+fn directory_url(cell_id: Option<u32>) -> String {
+    match cell_id {
+        Some(cell) => format!("{DIRECTORY}&cellid={cell}"),
+        None => DIRECTORY.to_string(),
+    }
 }
 
 async fn fetch(url: &str) -> Result<Vec<String>> {
@@ -94,6 +103,12 @@ pub fn ensure_crypto_provider() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn asks_for_servers_near_the_cell() {
+        assert!(directory_url(Some(14)).ends_with("?format=json&cellid=14"));
+        assert!(!directory_url(None).contains("cellid"));
+    }
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
     /// Serve one canned HTTP response on 127.0.0.1 and return its URL.

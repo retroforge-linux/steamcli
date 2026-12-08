@@ -5,7 +5,7 @@ use proto::*;
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     tracing_subscriber::fmt().with_env_filter("info").init();
-    let servers = net::directory::websocket_servers().await?;
+    let servers = net::directory::websocket_servers(None).await?;
     println!("{} websocket CMs, using {}", servers.len(), servers[0]);
     let (conn, _events) = net::Connection::connect(&servers[0]).await?;
     conn.send(

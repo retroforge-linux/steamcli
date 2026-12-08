@@ -21,6 +21,14 @@ pub fn size(bytes: u64) -> String {
     }
 }
 
+/// `1 file`, `2 files`.
+pub fn files(n: impl Into<u64>) -> String {
+    match n.into() {
+        1 => "1 file".to_string(),
+        n => format!("{n} files"),
+    }
+}
+
 /// Unix time → `YYYY-MM-DD` (UTC).
 pub fn date(unix: u64) -> String {
     let (y, m, d) = civil_from_days((unix / SECONDS_PER_DAY) as i64);
@@ -74,6 +82,13 @@ fn is_bidi_control(c: char) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn counts_files() {
+        assert_eq!(files(0u32), "0 files");
+        assert_eq!(files(1u32), "1 file");
+        assert_eq!(files(2u64), "2 files");
+    }
 
     #[test]
     fn times() {
