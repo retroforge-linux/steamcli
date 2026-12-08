@@ -152,7 +152,10 @@ fn record_id(file_name: &str) -> Option<u32> {
 }
 
 fn warn_skipped(e: Error) -> Option<AppState> {
-    tracing::warn!("skipped an install record: {e}");
+    tracing::warn!(
+        code = "bad_install_record",
+        "skipped an install record: {e}"
+    );
     None
 }
 

@@ -11,17 +11,23 @@ use std::sync::Arc;
 use steamcli_core::credentials::{self, StoreKind, TokenStore};
 use steamcli_core::session::{self, Endpoint, Session};
 
-/// Where results go: human text or one JSON document on stdout.
+/// Where results go: human text, or with `--json` a `result` event (see
+/// [`crate::events`]).
 #[derive(Debug, Clone, Copy)]
 pub struct Output {
     pub json: bool,
+    /// The command, as `result` events name it.
+    pub command: &'static str,
 }
 
 impl Output {
-    /// Print a result: `json` as JSON, or `human` as text.
-    pub fn result(&self, json: &impl Serialize, human: &str) -> anyhow::Result<()> {
+    /// Print a result: `data` as a `result` event, or `human` as text.
+    pub fn result(&self, data: &impl Serialize, human: &str) -> anyhow::Result<()> {
         if self.json {
-            println!("{}", serde_json::to_string_pretty(json)?);
+            crate::events::emit(&crate::events::Event::Result {
+                command: self.command,
+                data: serde_json::to_value(data)?,
+            });
         } else {
             println!("{human}");
         }

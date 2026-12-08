@@ -3,14 +3,17 @@
 
 #[path = "../../../crates/steamcli-core/tests/common/mod.rs"]
 mod common;
+mod support;
 
 use common::content::{self, FRESH_CHUNKS};
 use common::{STEAM_ID, script_logon};
 use fakecdn::FakeCdn;
 use fakecm::FakeCm;
+use std::io::{BufRead, BufReader};
 use std::path::PathBuf;
 use std::process::{Command, Output, Stdio};
 use std::time::Duration;
+use support::{last, of_type, result, text};
 
 const BIN: &str = env!("CARGO_BIN_EXE_steamcli");
 
@@ -82,10 +85,6 @@ impl Env {
     }
 }
 
-fn text(bytes: &[u8]) -> String {
-    String::from_utf8_lossy(bytes).into_owned()
-}
-
 #[tokio::test]
 async fn install_list_update_and_uninstall() {
     let env = env().await;
@@ -119,9 +118,10 @@ async fn install_list_update_and_uninstall() {
         "{back}"
     );
     let beta = env
-        .ok(&["install", "500", "--branch", "beta", "--json"])
+        .run(&["install", "500", "--branch", "beta", "--json"])
         .await;
-    let beta: serde_json::Value = serde_json::from_str(&beta).unwrap();
+    assert_eq!(last(&beta.stdout, "result")["command"], "install");
+    let beta = result(&beta.stdout);
     assert_eq!(
         (beta["build_id"].as_u64(), beta["removed_files"].as_u64()),
         (Some(2), Some(1))
@@ -212,20 +212,14 @@ async fn ctrl_c_stops_and_the_next_run_resumes() {
     let env = env().await;
     env.cdn.stall_after(4);
     let child = env.command(&["install", "500"]).spawn().unwrap();
-    let pid = child.id().to_string();
+    let pid = child.id();
     for _ in 0..100 {
         if env.cdn.chunk_requests() > 4 {
             break;
         }
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
-    let interrupt = || {
-        let status = Command::new("sh")
-            .args(["-c", &format!("kill -INT {pid}")])
-            .status()
-            .unwrap();
-        assert!(status.success());
-    };
+    let interrupt = || interrupt(pid);
 
     // The first waits for the stalled chunks; the second quits at once.
     interrupt();
@@ -243,4 +237,96 @@ async fn ctrl_c_stops_and_the_next_run_resumes() {
     env.ok(&["install", "500"]).await;
     env.assert_files(&content::game_v1());
     assert!(!env.ok(&["installed"]).await.contains("unfinished"));
+}
+
+/// Send SIGINT, as a frontend would to stop a download.
+fn interrupt(pid: u32) {
+    let status = Command::new("sh")
+        .args(["-c", &format!("kill -INT {pid}")])
+        .status()
+        .unwrap();
+    assert!(status.success());
+}
+
+#[tokio::test]
+async fn json_install_streams_progress_then_result() {
+    let env = env().await;
+    env.cdn.stall_after(4);
+    let mut child = env.command(&["install", "500", "--json"]).spawn().unwrap();
+    let stdout = child.stdout.take().unwrap();
+    let (tx, lines) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        for line in BufReader::new(stdout).lines().map_while(Result::ok) {
+            let _ = tx.send(line);
+        }
+    });
+
+    // Progress arrives while the download is held up, then the result.
+    let progress = tokio::task::spawn_blocking(move || {
+        let first_progress = loop {
+            let line = lines.recv_timeout(Duration::from_secs(20)).unwrap();
+            if line.contains(r#""type":"progress""#) {
+                break line;
+            }
+        };
+        (first_progress, lines)
+    })
+    .await
+    .unwrap();
+    env.cdn.release();
+    let (first, lines) = progress;
+    let out = tokio::task::spawn_blocking(move || {
+        let status = child.wait().unwrap();
+        (status, lines.iter().collect::<Vec<String>>().join("\n"))
+    })
+    .await
+    .unwrap();
+
+    let first: serde_json::Value = serde_json::from_str(&first).unwrap();
+    assert_eq!(
+        (first["type"].as_str(), first["app_id"].as_u64()),
+        (Some("progress"), Some(500))
+    );
+    assert!(out.0.success());
+    let rest = out.1.into_bytes();
+    assert!(
+        of_type(&rest, "progress")
+            .iter()
+            .all(|p| p["app_id"] == 500)
+    );
+    assert_eq!(result(&rest)["build_id"], 1);
+    let refused = env.run(&["uninstall", "500", "--json"]).await;
+    assert_eq!(
+        last(&refused.stdout, "error")["code"],
+        "confirmation_required"
+    );
+}
+
+#[tokio::test]
+async fn json_ctrl_c_events() {
+    let env = env().await;
+    env.cdn.stall_after(4);
+    let child = env.command(&["install", "500", "--json"]).spawn().unwrap();
+    for _ in 0..100 {
+        if env.cdn.chunk_requests() > 4 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+
+    interrupt(child.id());
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    interrupt(child.id());
+    let out = tokio::task::spawn_blocking(move || child.wait_with_output().unwrap())
+        .await
+        .unwrap();
+    env.cdn.release();
+
+    assert_eq!(out.status.code(), Some(130));
+    assert_eq!(of_type(&out.stdout, "stopping").len(), 1);
+    let error = last(&out.stdout, "error");
+    assert_eq!(
+        (error["code"].as_str(), error["exit"].as_i64()),
+        (Some("cancelled"), Some(130))
+    );
 }

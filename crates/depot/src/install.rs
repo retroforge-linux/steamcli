@@ -751,7 +751,10 @@ impl Checkpoint {
             record.mark_finished(self.files[file].2);
         }
         if let Err(e) = record.save(&self.dir) {
-            tracing::warn!("couldn't save download progress: {e}");
+            tracing::warn!(
+                code = "resume_not_saved",
+                "couldn't save download progress: {e}"
+            );
         }
     }
 

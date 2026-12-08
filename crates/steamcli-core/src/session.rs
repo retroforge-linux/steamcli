@@ -47,7 +47,10 @@ pub async fn connect(endpoint: &Endpoint) -> Result<(Connection, Events)> {
         Endpoint::Directory => connect_any(&net::directory::websocket_servers().await?).await?,
         Endpoint::Url(url) => {
             check_url(url)?;
-            tracing::warn!("using the CM server from STEAMCLI_CM_URL: {url}");
+            tracing::warn!(
+                code = "cm_url_override",
+                "using the CM server from STEAMCLI_CM_URL: {url}"
+            );
             Connection::connect_url(url).await?
         }
     };

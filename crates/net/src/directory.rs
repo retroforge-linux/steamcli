@@ -61,7 +61,10 @@ fn pick(fetched: Result<Vec<String>>) -> Result<Vec<String>> {
         Ok(list) if !list.is_empty() => Ok(list),
         Ok(_) => fallback(),
         Err(e) => {
-            tracing::warn!("CM directory unavailable ({e}), using fallback servers");
+            tracing::warn!(
+                code = "cm_directory_unavailable",
+                "CM directory unavailable ({e}), using fallback servers"
+            );
             fallback()
         }
     }

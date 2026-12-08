@@ -44,6 +44,7 @@ reqwest = { version = "0.13", default-features = false, features = ["json", "rus
 # Login: local web page, QR codes, OS keyring (pure-Rust D-Bus, no libdbus)
 axum = { version = "0.8", default-features = false, features = ["tokio", "http1", "json"] }
 qrcode = { version = "0.14", default-features = false, features = ["svg"] }
+png = "0.18"
 keyring-core = "1"
 zbus-secret-service-keyring-store = { version = "1", features = ["rt-tokio-crypto-rust"] }
 rpassword = "7"

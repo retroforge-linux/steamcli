@@ -20,6 +20,7 @@ futures-util.workspace = true
 tokio = { workspace = true, features = ["net"] }
 axum.workspace = true
 qrcode.workspace = true
+png.workspace = true
 keyring-core.workspace = true
 zbus-secret-service-keyring-store.workspace = true
 serde.workspace = true

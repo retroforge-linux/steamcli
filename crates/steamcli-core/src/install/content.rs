@@ -120,7 +120,10 @@ pub async fn request_code(
         Ok(r) => r.manifest_request_code(),
         Err(e) => {
             // Older manifests need none; for the others the download fails next.
-            tracing::warn!("depot {depot}: Steam gave no manifest request code: {e}");
+            tracing::warn!(
+                code = "no_manifest_request_code",
+                "depot {depot}: Steam gave no manifest request code: {e}"
+            );
             0
         }
     }

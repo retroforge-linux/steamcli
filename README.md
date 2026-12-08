@@ -27,7 +27,7 @@ steamcli uninstall 440      # asks first; --yes to skip
 code (scan it in the Steam mobile app) and a password form that walks through
 Steam Guard. The page is only reachable from this computer; on a remote
 machine use the terminal QR code, `--terminal`, or `ssh -L`. Global flags:
-`--json` (results as JSON on stdout) and `-v`/`-vv` (logging).
+`--json` (JSON events on stdout, see below) and `-v`/`-vv` (logging).
 
 The login is kept as a Steam refresh token, never the password:
 
@@ -51,6 +51,59 @@ shared redistributables (`from_app` depots) and install scripts.
 
 `logout` only forgets the token locally; to revoke it, use "Deauthorize all
 other devices" in Steam's Steam Guard settings.
+
+## JSON output (for frontends)
+
+With `--json`, stdout carries one JSON object per line
+([JSON Lines](https://jsonlines.org/)), each with a `type`; nothing on
+stdout needs text parsing, and stderr stays quiet unless `-v` is given.
+(`--help` and `--version` still print plain text.)
+The last line is a `result` (exit code 0) or an `error` (exit code ≠ 0);
+`update` with some failures prints its `result`, then an `error`.
+
+| `type` | Fields | When |
+|---|---|---|
+| `result` | `command` (`install`, `apps list`, …), `data` | the command succeeded |
+| `error` | `code`, `message`, `exit` | the command failed |
+| `progress` | `app_id`, `name`, `phase`, `fraction`, `downloaded`, `download_total`, `written`, `write_total`, `bytes_per_sec` | every 0.5 s during install, update, verify |
+| `stopping` | | SIGINT received: downloads finish the chunks in flight |
+| `login` | `url` (the local page; absent with `--terminal`), `qr_url` and `qr_png` (while a QR code is offered), `status` | each change of what the login waits for |
+| `warning` | `code`, `message` | something skipped or ignored |
+
+```json
+{"type":"progress","app_id":480,"name":"Spacewar","phase":"downloading","fraction":0.42,"downloaded":331776,"download_total":797593,"written":786432,"write_total":1887436,"bytes_per_sec":10905190}
+{"type":"result","command":"install","data":{"app_id":480,"name":"Spacewar","build_id":3538192,"up_to_date":false,"…":"…"}}
+{"type":"error","code":"not_installed","message":"app 500 is not installed in this library","exit":1}
+```
+
+`phase` is `preparing`, `checking`, `downloading`, `finishing` or `done`.
+A login `status` has a `state`: `waiting` (with `qr_url`, the challenge to
+render as a QR code, and `error` after a failed attempt), `working`,
+`need_code` (`email`, `hint`, `can_approve`, `error`), `approve` (`email`),
+`done` or `failed`. `qr_png` is the QR code as a base64 PNG (black on
+white, quiet zone included, about 330 px), made again when Steam renews
+the challenge. A frontend can show `qr_png` as is, render `qr_url` itself,
+show the page `url` in a web view, or run `login --terminal --json` and
+write the account name, password and Steam Guard code as lines on stdin
+(no prompts are printed: the `login` events say what is expected).
+
+Error `code`s: `usage` (exit 2), `not_logged_in`, `login_rejected`,
+`cancelled` (exit 130), `stopped` (exit 130; resumable), `busy`,
+`not_installed`, `unknown_app`, `no_content`, `os_change`, `no_branch`,
+`branch_password`, `no_content_servers`, `app_info_unreadable`,
+`download`, `network`, `auth`, `io`, `credential_store`, `no_home`,
+`invalid_argument`, `confirmation_required` (pass `--yes`; there are no
+prompts with `--json`), `declined`, `update_failed`, `internal` (a crash; exit 101), `error`
+(anything else). Warning `code`s: `apps_unreadable`, `app_info_unavailable`,
+`bad_install_record`, `no_manifest_request_code`, `resume_not_saved`,
+`saved_login_ignored`, `cm_directory_unavailable`, `cm_url_override`,
+`warning` (others).
+
+To stop a download, send SIGINT: the `stopping` event follows, then an
+`error` with code `stopped` once the chunks in flight are written. Running
+the same command again continues where it left off. A second SIGINT quits
+at once (`cancelled`). Other commands, and a login, end on the first
+SIGINT with `cancelled` (exit 130).
 
 ## Building
 

@@ -3,6 +3,7 @@
 
 #[path = "../../../crates/steamcli-core/tests/common/mod.rs"]
 mod common;
+mod support;
 
 use common::{CODE, PASSWORD, Plan, STEAM_ID, script_auth, script_logon};
 use fakecm::FakeCm;
@@ -10,6 +11,7 @@ use std::io::{BufRead, BufReader};
 use std::process::{Child, Command, Output, Stdio};
 use std::sync::{Arc, mpsc};
 use std::time::Duration;
+use support::{last, of_type, result, text};
 
 const BIN: &str = env!("CARGO_BIN_EXE_steamcli");
 const LOGIN_TIMEOUT: Duration = Duration::from_secs(20);
@@ -75,10 +77,6 @@ impl Drop for Running {
     }
 }
 
-fn text(bytes: &[u8]) -> String {
-    String::from_utf8_lossy(bytes).into_owned()
-}
-
 #[tokio::test]
 async fn whoami_without_login_fails() {
     let env = env().await;
@@ -101,7 +99,7 @@ async fn whoami_logs_on_with_the_saved_token() {
     let out = env.run(&["whoami", "--json"]).await;
 
     assert!(out.status.success(), "{}", text(&out.stderr));
-    let json: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    let json = result(&out.stdout);
     assert_eq!(json["account_name"], "alice");
     assert_eq!(json["steam_id"], STEAM_ID);
     let logon: proto::CMsgClientLogon = env
@@ -140,8 +138,7 @@ async fn logout_removes_the_saved_login() {
     assert!(first.status.success());
     assert!(text(&first.stdout).contains("Logged out"));
     assert!(!env.credentials_file().exists());
-    let json: serde_json::Value = serde_json::from_slice(&second.stdout).unwrap();
-    assert_eq!(json["removed"], false);
+    assert_eq!(result(&second.stdout)["removed"], false);
 }
 
 #[tokio::test]
@@ -178,15 +175,28 @@ async fn terminal_login_with_password_and_code() {
     .unwrap();
 
     assert!(out.status.success(), "stderr: {}", text(&out.stderr));
-    let json: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    let json = result(&out.stdout);
     assert_eq!(json["account_name"], "alice");
     assert_eq!(json["steam_id"], STEAM_ID);
+    // What Steam waits for comes as `login` events, not messages.
+    let states: Vec<serde_json::Value> = of_type(&out.stdout, "login")
+        .into_iter()
+        .map(|e| e["status"].clone())
+        .collect();
     assert!(
-        text(&out.stderr).contains("Steam Guard"),
-        "{}",
-        text(&out.stderr)
+        states.iter().any(|s| s["state"] == "need_code"),
+        "{states:?}"
     );
-    assert!(text(&out.stderr).contains("Incorrect account name or password"));
+    assert!(states.iter().any(|s| {
+        s["state"] == "waiting"
+            && s["error"]
+                .as_str()
+                .is_some_and(|e| e.contains("Incorrect account name or password"))
+    }));
+    assert!(
+        !text(&out.stderr).contains("Steam Guard"),
+        "no messages with --json"
+    );
     let saved: serde_json::Value =
         serde_json::from_slice(&std::fs::read(env.credentials_file()).unwrap()).unwrap();
     assert_eq!(
@@ -295,7 +305,7 @@ async fn apps_list_all_as_json() {
     let out = env.run(&["apps", "list", "--all", "--json"]).await;
 
     assert!(out.status.success(), "{}", text(&out.stderr));
-    let apps: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    let apps = result(&out.stdout);
     let ids: Vec<u64> = apps
         .as_array()
         .unwrap()
@@ -332,7 +342,7 @@ async fn apps_info_json_and_unknown_app() {
     let json = env.run(&["apps", "info", "70", "--json"]).await;
     let unknown = env.run(&["apps", "info", "999"]).await;
 
-    let app: serde_json::Value = serde_json::from_slice(&json.stdout).unwrap();
+    let app = result(&json.stdout);
     assert_eq!(app["name"], "Half-Life");
     assert_eq!(app["os_list"][0], "windows");
     assert_eq!(unknown.status.code(), Some(1));
@@ -350,4 +360,141 @@ async fn apps_need_a_login() {
 
     assert_eq!(out.status.code(), Some(1));
     assert!(text(&out.stderr).contains("not logged in"));
+}
+
+#[tokio::test]
+async fn json_errors_are_the_last_event() {
+    let env = env().await;
+
+    let logged_out = env.run(&["whoami", "--json"]).await;
+    let usage = env.run(&["apps", "info", "tf2", "--json"]).await;
+    env.save_credentials();
+    let unknown = env.run(&["apps", "info", "999", "--json"]).await;
+
+    let error = last(&logged_out.stdout, "error");
+    assert_eq!(
+        (error["code"].as_str(), error["exit"].as_i64()),
+        (Some("not_logged_in"), Some(1))
+    );
+    assert_eq!(logged_out.status.code(), Some(1));
+    assert!(logged_out.stderr.is_empty(), "{}", text(&logged_out.stderr));
+    assert_eq!(last(&usage.stdout, "error")["code"], "usage");
+    assert_eq!(usage.status.code(), Some(2));
+    assert_eq!(last(&unknown.stdout, "error")["code"], "unknown_app");
+}
+
+#[tokio::test]
+async fn json_warnings_are_events() {
+    let env = env().await;
+    env.save_credentials();
+
+    let out = env.run(&["apps", "list", "--json"]).await;
+
+    assert!(out.status.success(), "{}", text(&out.stderr));
+    let warnings = of_type(&out.stdout, "warning");
+    let codes: Vec<&str> = warnings.iter().filter_map(|w| w["code"].as_str()).collect();
+    assert!(codes.contains(&"app_info_unavailable"), "{warnings:?}");
+    assert!(codes.contains(&"apps_unreadable"), "{warnings:?}");
+    assert_eq!(result(&out.stdout).as_array().unwrap().len(), 3);
+    assert!(out.stderr.is_empty(), "{}", text(&out.stderr));
+}
+
+#[tokio::test]
+async fn web_login_as_json_events() {
+    let env = env().await;
+    let mut child = Running(env.command(&["login", "--json"]).spawn().unwrap());
+    let stdout = child.0.stdout.take().unwrap();
+    let (tx, lines) = mpsc::channel();
+    std::thread::spawn(move || {
+        for line in BufReader::new(stdout).lines().map_while(Result::ok) {
+            let _ = tx.send(line);
+        }
+    });
+    let first_qr = tokio::task::spawn_blocking(move || {
+        let mut seen = Vec::new();
+        while let Ok(line) = lines.recv_timeout(LOGIN_TIMEOUT) {
+            let event: serde_json::Value = serde_json::from_str(&line).unwrap();
+            let qr = event["status"]["qr_url"].is_string();
+            seen.push(event);
+            if qr {
+                break;
+            }
+        }
+        (seen, lines)
+    })
+    .await
+    .unwrap();
+    let (seen, lines) = first_qr;
+    let waiting = seen.last().unwrap();
+    let url = waiting["url"].as_str().unwrap().to_string();
+    env.plan
+        .qr_approved
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+    let rest = tokio::task::spawn_blocking(move || {
+        let Running(child) = &mut child;
+        let status = child.wait().unwrap();
+        let rest: Vec<serde_json::Value> = lines
+            .iter()
+            .map(|l| serde_json::from_str(&l).unwrap())
+            .collect();
+        (status, rest)
+    })
+    .await
+    .unwrap();
+
+    // The fake CM's address override is announced first.
+    assert_eq!(seen[0]["code"], "cm_url_override", "{seen:?}");
+    assert!(seen[1..].iter().all(|e| e["type"] == "login"), "{seen:?}");
+    assert!(url.starts_with("http://127.0.0.1:"), "{url}");
+    assert_eq!(waiting["status"]["state"], "waiting");
+    assert_eq!(waiting["qr_url"], waiting["status"]["qr_url"]);
+    let png = {
+        use base64::Engine;
+        let b64 = waiting["qr_png"].as_str().expect("QR code PNG");
+        base64::engine::general_purpose::STANDARD
+            .decode(b64)
+            .unwrap()
+    };
+    assert!(png.starts_with(b"\x89PNG\r\n\x1a\n"));
+    assert!(rest.0.success());
+    let done = rest.1.last().unwrap();
+    assert_eq!(done["type"], "result", "{:?}", rest.1);
+    // The final status comes before the result.
+    let before = &rest.1[..rest.1.len() - 1];
+    assert!(
+        before.iter().any(|e| e["status"]["state"] == "done"),
+        "{:?}",
+        rest.1
+    );
+    assert_eq!(done["command"], "login");
+    assert_eq!(done["data"]["account_name"], "qruser");
+}
+
+#[tokio::test]
+async fn terminal_json_login_cancelled_by_sigint() {
+    let env = env().await;
+    let mut cmd = env.command(&["login", "--terminal", "--json"]);
+    cmd.stdin(Stdio::piped());
+    let mut child = cmd.spawn().unwrap();
+    // Waiting for the account name (stdin open, nothing written).
+    let stdin = child.stdin.take().unwrap();
+    tokio::time::sleep(Duration::from_millis(800)).await;
+
+    let status = Command::new("sh")
+        .args(["-c", &format!("kill -INT {}", child.id())])
+        .status()
+        .unwrap();
+    let out = tokio::task::spawn_blocking(move || wait_with_timeout(child, LOGIN_TIMEOUT))
+        .await
+        .unwrap();
+    drop(stdin);
+
+    assert!(status.success());
+    assert_eq!(out.status.code(), Some(130), "{}", text(&out.stderr));
+    let error = last(&out.stdout, "error");
+    assert_eq!(error["code"], "cancelled");
+    assert!(
+        !text(&out.stderr).contains("account name"),
+        "no prompts with --json"
+    );
 }

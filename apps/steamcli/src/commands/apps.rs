@@ -111,7 +111,7 @@ async fn info(args: &InfoArgs, out: Output) -> anyhow::Result<()> {
     let app = library::app_info(&session, args.app_id).await?;
     session.log_off().await;
     let Some(app) = app else {
-        anyhow::bail!("Steam has no app {}", args.app_id);
+        return Err(steamcli_core::Error::UnknownApp(args.app_id).into());
     };
     out.result(&app, &details(&app))
 }

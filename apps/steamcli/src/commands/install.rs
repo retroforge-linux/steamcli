@@ -2,7 +2,7 @@
 
 use super::{Output, logon};
 use crate::cli::{AppArg, InstallArgs, UninstallArgs, UpdateArgs};
-use crate::{format, progress};
+use crate::{events, format, progress};
 use serde::Serialize;
 use std::collections::HashSet;
 use std::fmt::Write as _;
@@ -54,7 +54,8 @@ async fn run_one(
         .flatten()
         .map_or_else(|| format!("app {app_id}"), |s| s.name);
     let progress = Arc::new(depot::Progress::default());
-    let _display = progress::Display::start(&name, progress.clone(), interrupt);
+    let subject = progress::Subject { app_id, name };
+    let _display = progress::Display::start(subject, progress.clone(), interrupt);
     install::install(
         &online.session,
         library,
@@ -79,7 +80,7 @@ pub async fn install(args: &InstallArgs, library: Library, out: Output) -> anyho
         Some(_) => Verb::Update,
         None => Verb::Install,
     };
-    let interrupt = progress::Interrupt::listen();
+    let interrupt = progress::Interrupt::listen(out.json);
     let online = online().await?;
     let outcome = run_one(&online, &library, args.app_id, &opts, &interrupt).await;
     online.session.log_off().await;
@@ -95,7 +96,7 @@ pub async fn verify(args: &AppArg, library: Library, out: Output) -> anyhow::Res
         verify: true,
         ..Options::default()
     };
-    let interrupt = progress::Interrupt::listen();
+    let interrupt = progress::Interrupt::listen(out.json);
     let online = online().await?;
     let outcome = run_one(&online, &library, args.app_id, &opts, &interrupt).await;
     online.session.log_off().await;
@@ -130,7 +131,7 @@ pub async fn update(args: &UpdateArgs, library: Library, out: Output) -> anyhow:
     if ids.is_empty() {
         return out.result(&Vec::<Updated>::new(), "Nothing installed.");
     }
-    let interrupt = progress::Interrupt::listen();
+    let interrupt = progress::Interrupt::listen(out.json);
     let online = online().await?;
     let mut results = Vec::new();
     // Ctrl-C stops the whole run, not just this game.
@@ -149,7 +150,10 @@ pub async fn update(args: &UpdateArgs, library: Library, out: Output) -> anyhow:
     }
     let failed = results.iter().filter(|r| r.error.is_some()).count();
     if failed > 0 {
-        anyhow::bail!("{failed} of {} updates failed", results.len());
+        return Err(events::coded(
+            "update_failed",
+            format!("{failed} of {} updates failed", results.len()),
+        ));
     }
     Ok(())
 }
@@ -215,8 +219,11 @@ pub fn uninstall(args: &UninstallArgs, library: Library, out: Output) -> anyhow:
         .app_state(args.app_id)?
         .ok_or(steamcli_core::Error::NotInstalled(args.app_id))?;
     let dir = library.app_entry(&state.install_dir)?;
-    if !args.yes && !confirm(&state, &dir)? {
-        anyhow::bail!("not removed");
+    if !args.yes && !confirm(&state, &dir, out.json)? {
+        return Err(events::coded(
+            "declined",
+            format!("{} was not removed", state.name),
+        ));
     }
     let removed = install::uninstall(&library, args.app_id)?;
     out.result(
@@ -225,9 +232,13 @@ pub fn uninstall(args: &UninstallArgs, library: Library, out: Output) -> anyhow:
     )
 }
 
-fn confirm(state: &AppState, dir: &std::path::Path) -> anyhow::Result<bool> {
-    if !std::io::stdin().is_terminal() {
-        anyhow::bail!("add --yes to remove {} without asking", state.name);
+/// Ask on the terminal; never with `--json` or without a terminal.
+fn confirm(state: &AppState, dir: &std::path::Path, json: bool) -> anyhow::Result<bool> {
+    if json || !std::io::stdin().is_terminal() {
+        return Err(events::coded(
+            "confirmation_required",
+            format!("add --yes to remove {} without asking", state.name),
+        ));
     }
     eprint!(
         "Remove {} ({}) from {}? [y/N] ",

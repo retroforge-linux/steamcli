@@ -137,6 +137,7 @@ pub(crate) async fn app_infos(
     }
     if !fetched.unreadable.is_empty() {
         tracing::warn!(
+            code = "apps_unreadable",
             "skipped {} apps whose info could not be read: {:?}",
             fetched.unreadable.len(),
             fetched.unreadable
@@ -235,18 +236,31 @@ async fn fetch_remote(
     allow_local_http: bool,
 ) -> (u32, Option<AppInfo>) {
     let Some(url) = app_info_url(&r, allow_local_http) else {
-        tracing::warn!("app {}: refusing app info location {:?}", r.id, r.host);
+        tracing::warn!(
+            code = "app_info_unavailable",
+            "app {}: refusing app info location {:?}",
+            r.id,
+            r.host
+        );
         return (r.id, None);
     };
     let bytes = match download(http, &url).await {
         Ok(b) => b,
         Err(e) => {
-            tracing::warn!("app {}: cannot fetch app info: {e}", r.id);
+            tracing::warn!(
+                code = "app_info_unavailable",
+                "app {}: cannot fetch app info: {e}",
+                r.id
+            );
             return (r.id, None);
         }
     };
     let Some(text) = decode_and_verify(&bytes, &r.sha) else {
-        tracing::warn!("app {}: app info failed its checksum", r.id);
+        tracing::warn!(
+            code = "app_info_unavailable",
+            "app {}: app info failed its checksum",
+            r.id
+        );
         return (r.id, None);
     };
     (r.id, appinfo::parse(r.id, &text))
