@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.1.1 — 2026-12-08
 
 - `apps info` shows the app's launch entries (`config/launch`: executable,
   arguments, working folder, type, and the OS, architecture, branch and DLC
