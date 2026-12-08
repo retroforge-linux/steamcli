@@ -97,7 +97,9 @@ pub struct RootOverride {
 pub fn parse(app_id: u32, text: &str) -> Option<AppInfo> {
     let kv = vdf::parse(text.trim_end_matches('\0')).ok()?;
     let info = kv.obj("appinfo")?;
-    let common = info.obj("common")?;
+    // Tools and server entries can come without one: no name or type then.
+    let empty = vdf::Obj::default();
+    let common = info.obj("common").unwrap_or(&empty);
     Some(AppInfo {
         app_id,
         name: common.str("name").unwrap_or("Unknown").to_string(),
@@ -113,6 +115,31 @@ pub fn parse(app_id: u32, text: &str) -> Option<AppInfo> {
         branches: parse_branches(info),
         cloud: parse_cloud(info),
     })
+}
+
+/// Why [`parse`] gave up on `text`, for the logs.
+pub fn why_unreadable(text: &str) -> String {
+    let text = text.trim_end_matches('\0');
+    match vdf::parse(text) {
+        Err(e) => {
+            let at = match e {
+                vdf::Error::Unexpected(_, pos) => pos,
+                _ => text.len(),
+            };
+            let from = (0..=at.saturating_sub(40))
+                .rev()
+                .find(|&i| text.is_char_boundary(i))
+                .unwrap_or(0);
+            let to = ((at + 40).min(text.len())..=text.len())
+                .find(|&i| text.is_char_boundary(i))
+                .unwrap_or(text.len());
+            format!(
+                "app info is not valid KeyValues ({e}), near {:?}",
+                &text[from..to]
+            )
+        }
+        Ok(_) => "app info has no \"appinfo\" section".into(),
+    }
 }
 
 /// `"windows,linux"` → `["windows", "linux"]` (lower-case, no blanks).
@@ -271,6 +298,13 @@ fn objects(section: Option<&vdf::Obj>) -> impl Iterator<Item = &vdf::Obj> {
 mod tests {
     use super::*;
 
+    #[test]
+    fn explains_unreadable_info() {
+        assert!(why_unreadable(r#""appinfo" { "a" "#).contains("not valid KeyValues"));
+        assert!(why_unreadable(r#""appinfo" { "a" } }"#).contains("near"));
+        assert!(why_unreadable(r#""x" { }"#).contains(r#"no "appinfo""#));
+    }
+
     const TF2: &str = r#""appinfo"
 {
     "appid" "440"
@@ -392,7 +426,10 @@ mod tests {
         let app = parse(1, dlc).unwrap();
         assert_eq!((app.kind.as_str(), app.parent), ("dlc", Some(440)));
         assert!(app.depots.is_empty() && app.branches.is_empty() && app.cloud.is_none());
-        assert!(parse(1, "\"appinfo\" { }").is_none(), "no common section");
+        let tool = parse(5, r#""appinfo" { "config" { "installdir" "srv" } }"#).unwrap();
+        assert_eq!((tool.name.as_str(), tool.kind.as_str()), ("Unknown", ""));
+        assert_eq!(tool.install_dir, "srv");
+        assert!(parse(1, "\"x\" { }").is_none(), "not app info");
         assert!(parse(1, "not vdf {").is_none());
         let no_cloud = r#""appinfo" { "common" { "name" "x" } "ufs" { "quota" "0" } }"#;
         assert!(parse(1, no_cloud).unwrap().cloud.is_none());

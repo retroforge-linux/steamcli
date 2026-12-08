@@ -1,0 +1,412 @@
+//! `install`: Tiny Game (see `common/content.rs`) from the fake CM and CDN
+//! into a temporary library.
+
+mod common;
+
+use common::content::{self, FRESH_CHUNKS, NOT_INCLUDED};
+use common::library::script_library;
+use common::{STEAM_ID, script_logon};
+use fakecdn::FakeCdn;
+use fakecm::FakeCm;
+use std::collections::HashSet;
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::sync::atomic::Ordering;
+use std::time::Duration;
+use steamcli_core::install::{self, AppState, Library, Options, Outcome};
+use steamcli_core::session::{self, Endpoint, Session};
+use steamcli_core::{Credentials, Error, library};
+
+const GAME: u32 = 500;
+
+struct Env {
+    _cm: FakeCm,
+    cdn: FakeCdn,
+    _dir: tempfile::TempDir,
+    library: Library,
+    session: Session,
+    owned: HashSet<u32>,
+}
+
+async fn env() -> Env {
+    let cm = FakeCm::start().await;
+    script_logon(&cm, 1);
+    script_library(&cm).await;
+    let cdn = FakeCdn::start().await;
+    content::publish(&cdn);
+    content::script_content(&cm, cdn.host());
+    let creds = Credentials {
+        account_name: "alice".into(),
+        steam_id: STEAM_ID,
+        refresh_token: "t".into(),
+        guard_data: None,
+    };
+    let (conn, events) = session::connect(&Endpoint::Url(cm.url())).await.unwrap();
+    let mut session = Session::logon(conn, events, &creds).await.unwrap();
+    let licenses = library::licenses(&mut session).await.unwrap();
+    let owned = library::owned_app_ids(&session, &licenses).await.unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let library = Library::new(dir.path());
+    Env {
+        _cm: cm,
+        cdn,
+        _dir: dir,
+        library,
+        session,
+        owned,
+    }
+}
+
+impl Env {
+    async fn install(&self, opts: Options) -> Result<Outcome, Error> {
+        self.install_with(opts, Arc::default()).await
+    }
+
+    async fn install_with(
+        &self,
+        opts: Options,
+        progress: Arc<depot::Progress>,
+    ) -> Result<Outcome, Error> {
+        install::install(
+            &self.session,
+            &self.library,
+            GAME,
+            &self.owned,
+            &opts,
+            progress,
+        )
+        .await
+    }
+
+    fn game_dir(&self) -> PathBuf {
+        self.library.common().join("Tiny Game")
+    }
+
+    fn assert_files(&self, files: &[(&str, Vec<u8>)]) {
+        for (name, data) in files {
+            let got = std::fs::read(self.game_dir().join(name)).unwrap();
+            assert!(got == *data, "{name} differs");
+        }
+    }
+}
+
+fn on_branch(branch: &str) -> Options {
+    Options {
+        branch: Some(branch.into()),
+        ..Options::default()
+    }
+}
+
+fn beta() -> Options {
+    on_branch("beta")
+}
+
+fn on_os(os: &str) -> Options {
+    Options {
+        os: Some(os.into()),
+        ..Options::default()
+    }
+}
+
+#[tokio::test]
+async fn installs_the_linux_version_with_owned_dlc() {
+    let env = env().await;
+
+    let out = env.install(Options::default()).await.unwrap();
+
+    assert!(!out.up_to_date);
+    assert_eq!(
+        (out.os.as_str(), out.branch.as_str(), out.build_id),
+        ("linux", "public", 1)
+    );
+    assert_eq!(out.skipped_depots, vec![NOT_INCLUDED]);
+    assert_eq!(out.files, 4);
+    env.assert_files(&content::game_v1());
+    env.assert_files(&content::dlc_files());
+    assert!(
+        !env.game_dir().join("game.exe").exists(),
+        "no Windows depot"
+    );
+    assert_eq!(env.cdn.chunk_requests(), FRESH_CHUNKS);
+    let state = env.library.app_state(GAME).unwrap().unwrap();
+    let depots: Vec<(u32, u64)> = state.depots.iter().map(|d| (d.depot, d.manifest)).collect();
+    assert_eq!(depots, vec![(501, 5011), (503, 5031)]);
+    assert_eq!(state.depots[1].dlc_app, Some(600));
+    assert_eq!(state.size_on_disk, 10_000 + 9_000 + 100 + 5_000);
+    assert!(!env.game_dir().join(depot::resume::FILE_NAME).exists());
+}
+
+#[tokio::test]
+async fn second_run_finds_it_up_to_date() {
+    let env = env().await;
+    env.install(Options::default()).await.unwrap();
+
+    let again = env.install(Options::default()).await.unwrap();
+
+    assert!(again.up_to_date);
+    assert_eq!(again.skipped_depots, vec![NOT_INCLUDED]);
+    assert_eq!(again.build_id, 1);
+    assert_eq!(env.cdn.chunk_requests(), FRESH_CHUNKS, "nothing downloaded");
+}
+
+#[tokio::test]
+async fn switching_branch_downloads_only_what_changed() {
+    let env = env().await;
+    env.install(Options::default()).await.unwrap();
+
+    let out = env.install(beta()).await.unwrap();
+
+    env.assert_files(&content::game_beta());
+    assert!(!env.game_dir().join("data/old.txt").exists());
+    assert_eq!(out.removed_files, 1);
+    assert_eq!(out.build_id, 2);
+    // One changed chunk of bin/game and the new file; the rest is reused.
+    assert_eq!(env.cdn.chunk_requests(), FRESH_CHUNKS + 2);
+    assert!(out.reused_bytes > 0);
+    let state = env.library.app_state(GAME).unwrap().unwrap();
+    assert_eq!(state.branch, "beta");
+    assert!(
+        state.depots.iter().any(|d| d.depot == 503),
+        "DLC record kept"
+    );
+    // Later runs stay on the installed branch.
+    assert!(env.install(Options::default()).await.unwrap().up_to_date);
+}
+
+#[tokio::test]
+async fn verify_repairs_damaged_files() {
+    let env = env().await;
+    env.install(Options::default()).await.unwrap();
+    let pak = env.game_dir().join("data/a.pak");
+    std::fs::write(&pak, vec![0u8; 9_000]).unwrap();
+    std::fs::remove_file(env.game_dir().join("dlc/pack.pak")).unwrap();
+
+    let out = env
+        .install(Options {
+            verify: true,
+            ..Options::default()
+        })
+        .await
+        .unwrap();
+
+    env.assert_files(&content::game_v1());
+    env.assert_files(&content::dlc_files());
+    assert_eq!((out.files, out.unchanged_files), (4, 2));
+}
+
+#[tokio::test]
+async fn a_stopped_download_resumes() {
+    let env = env().await;
+    env.cdn.stall_after(4);
+    let progress = Arc::new(depot::Progress::default());
+    // One at a time: chunks after the stalled one haven't started yet.
+    progress.concurrency.store(1, Ordering::Relaxed);
+    let first = env.install_with(Options::default(), progress.clone());
+    let stop = async {
+        // Wait for the resume record to note the first chunks (saved every 2 s).
+        let record = env.game_dir().join(depot::resume::FILE_NAME);
+        for _ in 0..100 {
+            let saved = std::fs::read_to_string(&record).unwrap_or_default();
+            if env.cdn.chunk_requests() > 4 && saved.lines().count() > 1 {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        progress.stop.store(true, Ordering::Relaxed);
+        env.cdn.release();
+    };
+
+    let (result, ()) = tokio::join!(first, stop);
+
+    assert!(matches!(result, Err(Error::Stopped)), "{result:?}");
+    let unfinished = env.library.app_state(GAME).unwrap().unwrap();
+    assert!(!unfinished.complete && unfinished.depots.is_empty());
+    assert_eq!(env.library.installed().unwrap().len(), 1, "listed");
+    let before = env.cdn.chunk_requests();
+    env.install(Options::default()).await.unwrap();
+    env.assert_files(&content::game_v1());
+    assert!(env.library.app_state(GAME).unwrap().unwrap().complete);
+    let resumed = env.cdn.chunk_requests() - before;
+    assert!(resumed < FRESH_CHUNKS, "only the rest: {resumed}");
+}
+
+#[tokio::test]
+async fn windows_version_on_request() {
+    let env = env().await;
+
+    let out = env
+        .install(Options {
+            os: Some("windows".into()),
+            dlc: false,
+            ..Options::default()
+        })
+        .await
+        .unwrap();
+
+    assert_eq!(out.os, "windows");
+    env.assert_files(&content::windows_files());
+    assert!(!env.game_dir().join("dlc").exists(), "--no-dlc");
+    let state = env.library.app_state(GAME).unwrap().unwrap();
+    assert_eq!(state.os, "windows");
+    assert_eq!(state.depots.len(), 1);
+}
+
+#[tokio::test]
+async fn refuses_bad_requests() {
+    let env = env().await;
+    let with = |branch: &str| Options {
+        branch: Some(branch.into()),
+        ..Options::default()
+    };
+
+    let secret = env.install(with("secret")).await.unwrap_err();
+    let missing = env.install(with("nope")).await.unwrap_err();
+    let bad_os = env
+        .install(Options {
+            os: Some("amiga".into()),
+            ..Options::default()
+        })
+        .await
+        .unwrap_err();
+    let _lock = env.library.lock(GAME).unwrap();
+    let busy = env.install(Options::default()).await.unwrap_err();
+    let unknown = install::install(
+        &env.session,
+        &env.library,
+        999,
+        &env.owned,
+        &Options::default(),
+        Arc::default(),
+    )
+    .await
+    .unwrap_err();
+
+    assert!(matches!(secret, Error::BranchPassword(_)), "{secret:?}");
+    assert!(matches!(missing, Error::NoBranch(_)), "{missing:?}");
+    assert!(matches!(bad_os, Error::Config(_)), "{bad_os:?}");
+    assert!(matches!(busy, Error::Busy(GAME)), "{busy:?}");
+    assert!(matches!(unknown, Error::UnknownApp(999)), "{unknown:?}");
+}
+
+#[tokio::test]
+async fn uninstall_removes_files_and_record() {
+    let env = env().await;
+    env.install(Options::default()).await.unwrap();
+
+    let removed = install::uninstall(&env.library, GAME).unwrap();
+
+    assert_eq!(removed.name, "Tiny Game");
+    assert!(!env.game_dir().exists());
+    assert!(env.library.app_state(GAME).unwrap().is_none());
+    assert!(env.library.cached_manifest(501, 5011).is_none());
+    assert!(matches!(
+        install::uninstall(&env.library, GAME),
+        Err(Error::NotInstalled(GAME))
+    ));
+}
+
+#[tokio::test]
+async fn a_stop_before_the_download_changes_nothing() {
+    let env = env().await;
+    let progress = Arc::new(depot::Progress::default());
+    progress.stop.store(true, Ordering::Relaxed);
+
+    let result = env.install_with(Options::default(), progress).await;
+
+    assert!(matches!(result, Err(Error::Stopped)), "{result:?}");
+    assert!(env.library.app_state(GAME).unwrap().is_none());
+    assert_eq!(env.cdn.chunk_requests(), 0);
+}
+
+#[tokio::test]
+async fn a_branch_with_the_same_files_updates_the_record() {
+    let env = env().await;
+    env.install(Options::default()).await.unwrap();
+
+    let out = env.install(on_branch("staging")).await.unwrap();
+
+    assert!(out.up_to_date);
+    assert_eq!((out.branch.as_str(), out.build_id), ("staging", 4));
+    let state = env.library.app_state(GAME).unwrap().unwrap();
+    assert_eq!((state.branch.as_str(), state.build_id), ("staging", 4));
+    assert_eq!(env.cdn.chunk_requests(), FRESH_CHUNKS, "nothing downloaded");
+}
+
+#[tokio::test]
+async fn switching_os_needs_an_uninstall() {
+    let env = env().await;
+    env.install(Options::default()).await.unwrap();
+
+    let same = env.install(on_os("linux")).await.unwrap();
+    let other = env.install(on_os("windows")).await.unwrap_err();
+
+    assert!(same.up_to_date);
+    assert!(
+        matches!(&other, Error::OsChange { installed, .. } if installed == "linux"),
+        "{other:?}"
+    );
+}
+
+#[tokio::test]
+async fn an_unfinished_record_is_completed_and_checked() {
+    let env = env().await;
+    env.install(Options::default()).await.unwrap();
+    // As left by a verify that was stopped half-way.
+    std::fs::write(env.game_dir().join("data/a.pak"), b"half").unwrap();
+    let state = env.library.app_state(GAME).unwrap().unwrap();
+    let path = env.library.app_manifest(GAME);
+    let unfinished = AppState {
+        complete: false,
+        ..state
+    };
+    install::acf::write(&path, &unfinished, STEAM_ID).unwrap();
+
+    let out = env.install(Options::default()).await.unwrap();
+
+    assert!(!out.up_to_date);
+    env.assert_files(&content::game_v1());
+    assert!(env.library.app_state(GAME).unwrap().unwrap().complete);
+}
+
+#[tokio::test]
+async fn a_damaged_record_is_an_error() {
+    let env = env().await;
+    std::fs::create_dir_all(env.library.steamapps()).unwrap();
+    std::fs::write(env.library.app_manifest(GAME), "junk").unwrap();
+
+    let err = env.install(Options::default()).await.unwrap_err();
+
+    assert!(matches!(err, Error::Io { .. }), "{err:?}");
+    let kept = std::fs::read_to_string(env.library.app_manifest(GAME)).unwrap();
+    assert_eq!(kept, "junk", "not replaced");
+}
+
+#[test]
+fn uninstall_removes_a_link_but_not_its_target() {
+    let dir = tempfile::tempdir().unwrap();
+    let elsewhere = tempfile::tempdir().unwrap();
+    std::fs::write(elsewhere.path().join("game"), b"x").unwrap();
+    let library = Library::new(dir.path());
+    std::fs::create_dir_all(library.common()).unwrap();
+    std::os::unix::fs::symlink(elsewhere.path(), library.common().join("Linked")).unwrap();
+    let state = AppState {
+        app_id: 7,
+        name: "Linked".into(),
+        install_dir: "Linked".into(),
+        build_id: 1,
+        size_on_disk: 1,
+        last_updated: 0,
+        depots: vec![],
+        branch: "public".into(),
+        language: "english".into(),
+        os: "linux".into(),
+        complete: true,
+    };
+    install::acf::write(&library.app_manifest(7), &state, STEAM_ID).unwrap();
+
+    install::uninstall(&library, 7).unwrap();
+
+    assert!(!library.common().join("Linked").exists());
+    assert!(elsewhere.path().join("game").exists(), "target kept");
+    assert!(library.app_state(7).unwrap().is_none());
+}

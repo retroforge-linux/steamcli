@@ -2,7 +2,8 @@
 //!
 //! - package 100 (token 7): 440 TF2 (game), 441 TF2 Pack (dlc), 70 Half-Life
 //!   (game, needs app token 1234, info served over HTTP), 50 Broken (HTTP,
-//!   bad checksum), 999 (unknown to Steam)
+//!   bad checksum), 999 (unknown to Steam), 500 Tiny Game and 600 Tiny DLC
+//!   (installable, see `content.rs`)
 //! - package 200 (no token): 440 again
 //! - package 300 (expired): 10
 //! - 10 Counter-Strike: not owned, public info only
@@ -49,6 +50,8 @@ fn app_text(id: u32) -> Option<String> {
                "ufs" { "quota" "1000" "maxnumfiles" "10" "#,
         ),
         441 => ("TF2 Pack", "DLC", r#""parent" "440""#),
+        500 => ("Tiny Game", "Game", super::content::TINY_GAME),
+        600 => ("Tiny DLC", "DLC", r#""parent" "500""#),
         70 => ("Half-Life", "Game", r#""oslist" "windows""#),
         50 => ("Broken", "Game", ""),
         10 => ("Counter-Strike", "Game", ""),
@@ -144,7 +147,7 @@ pub async fn script_library(cm: &FakeCm) {
 
 fn package_reply(p: &request::PackageInfo) -> response::PackageInfo {
     let apps: &[u32] = match (p.packageid(), p.access_token()) {
-        (100, PACKAGE_TOKEN) => &[440, 441, 70, 50, 999],
+        (100, PACKAGE_TOKEN) => &[440, 441, 70, 50, 999, 500, 600],
         (200, _) => &[440],
         (300, _) => &[10],
         _ => &[],

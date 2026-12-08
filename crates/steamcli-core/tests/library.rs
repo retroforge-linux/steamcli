@@ -66,7 +66,10 @@ async fn lists_owned_games_sorted_by_name() {
         .unwrap();
 
     // DLC hidden by default; Broken fails its checksum; 999 is unknown.
-    assert_eq!(names(&apps), vec!["Half-Life", "Team Fortress 2"]);
+    assert_eq!(
+        names(&apps),
+        vec!["Half-Life", "Team Fortress 2", "Tiny Game"]
+    );
     let tf2 = &apps[1];
     assert_eq!((tf2.app_id, tf2.kind.as_str()), (440, "game"));
     assert_eq!(tf2.os_list, vec!["windows", "linux"]);
@@ -89,7 +92,13 @@ async fn all_lists_every_type_once() {
 
     assert_eq!(
         names(&apps),
-        vec!["Half-Life", "Team Fortress 2", "TF2 Pack"]
+        vec![
+            "Half-Life",
+            "Team Fortress 2",
+            "TF2 Pack",
+            "Tiny DLC",
+            "Tiny Game"
+        ]
     );
     assert_eq!(apps[2].parent, Some(440));
 }

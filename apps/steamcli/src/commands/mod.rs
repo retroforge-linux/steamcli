@@ -2,6 +2,7 @@
 
 pub mod account;
 pub mod apps;
+pub mod install;
 pub mod login;
 
 use anyhow::Context;

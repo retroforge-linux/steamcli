@@ -14,8 +14,10 @@ license = "MIT"
 proto = { path = "crates/proto" }
 net = { path = "crates/net" }
 fakecm = { path = "crates/fakecm" }
+fakecdn = { path = "crates/fakecdn" }
 auth = { path = "crates/auth" }
 vdf = { path = "crates/vdf" }
+depot = { path = "crates/depot" }
 steamcli-core = { path = "crates/steamcli-core" }
 
 # Protocol
@@ -54,7 +56,7 @@ thiserror = "2"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 anyhow = "1"
-clap = { version = "4", features = ["derive"] }
+clap = { version = "4", features = ["derive", "env"] }
 
 [profile.release]
 lto = "thin"

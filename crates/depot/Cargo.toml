@@ -7,6 +7,10 @@ rust-version.workspace = true
 license.workspace = true
 publish = false
 
+[features]
+# Encryption helpers for building fake CDN content in tests.
+test-support = []
+
 [dependencies]
 proto.workspace = true
 prost.workspace = true

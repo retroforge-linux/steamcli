@@ -1,7 +1,8 @@
-//! steamcli's Steam logic: session, login and saved credentials (later:
-//! library, installs and Cloud saves).
+//! steamcli's Steam logic: session, login, saved credentials, the account's
+//! library and installs (later: Cloud saves).
 
 pub mod credentials;
+pub mod install;
 pub mod library;
 pub mod login;
 pub mod paths;
@@ -35,6 +36,33 @@ pub enum Error {
     Config(String),
     #[error("could not read Steam's info for app {0}")]
     AppInfoUnreadable(u32),
+    #[error(transparent)]
+    Depot(#[from] depot::Error),
+    #[error("Steam has no app {0}")]
+    UnknownApp(u32),
+    #[error("app {0} is not installed in this library")]
+    NotInstalled(u32),
+    #[error(
+        "{app} has nothing to download for {os} on this account (try --os windows to run it with Proton)"
+    )]
+    NoContent { app: String, os: String },
+    #[error(
+        "the {installed} version is installed; `steamcli uninstall` it first to install the {requested} one"
+    )]
+    OsChange {
+        installed: String,
+        requested: String,
+    },
+    #[error("no branch {0:?}; `steamcli apps info <appid>` lists them")]
+    NoBranch(String),
+    #[error("branch {0:?} needs a password, which steamcli doesn't support yet")]
+    BranchPassword(String),
+    #[error("Steam offered no usable content servers")]
+    NoContentServers,
+    #[error("another steamcli is already working on app {0}")]
+    Busy(u32),
+    #[error("download stopped; run the same command again to continue where it left off")]
+    Stopped,
 }
 
 pub type Result<T> = std::result::Result<T, Error>;

@@ -10,6 +10,7 @@ use rsa::{Pkcs1v15Encrypt, RsaPrivateKey};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 
+pub mod content;
 pub mod library;
 
 pub const STEAM_ID: u64 = 76561197960287930;

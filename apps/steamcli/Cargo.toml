@@ -9,6 +9,7 @@ publish = false
 
 [dependencies]
 steamcli-core.workspace = true
+depot.workspace = true
 tokio = { workspace = true, features = ["signal"] }
 clap.workspace = true
 anyhow.workspace = true
@@ -20,6 +21,7 @@ tracing-subscriber.workspace = true
 
 [dev-dependencies]
 fakecm.workspace = true
+fakecdn.workspace = true
 net.workspace = true
 proto.workspace = true
 reqwest.workspace = true

@@ -9,6 +9,7 @@ pub use appinfo::AppInfo;
 use crate::{Error, Result, Session};
 use net::{emsg, eresult};
 use proto::CMsgClientLicenseList;
+use std::collections::HashSet;
 
 /// App types listed by default; `ListFilter::all` lists every type (DLC,
 /// tools, music, videos, configs, …).
@@ -54,6 +55,12 @@ pub async fn licenses(session: &mut Session) -> Result<Vec<License>> {
             access_token: l.access_token(),
         })
         .collect())
+}
+
+/// Every app id the licenses include (games, DLC, tools, …).
+pub async fn owned_app_ids(session: &Session, licenses: &[License]) -> Result<HashSet<u32>> {
+    let ids = pics::package_apps(session.connection(), licenses).await?;
+    Ok(ids.into_iter().collect())
 }
 
 /// The apps in `licenses`, sorted by name (case-insensitive), then id.

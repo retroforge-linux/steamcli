@@ -180,10 +180,16 @@ fn split_replies(replies: Vec<CMsgClientPicsProductInfoResponse>) -> (Fetched, V
         for app in resp.apps {
             let id = app.appid();
             match (app.buffer.filter(|b| !b.is_empty()), &host, app.sha) {
-                (Some(buf), _, _) => match appinfo::parse(id, &String::from_utf8_lossy(&buf)) {
-                    Some(a) => fetched.apps.push(a),
-                    None => fetched.unreadable.push(id),
-                },
+                (Some(buf), _, _) => {
+                    let text = String::from_utf8_lossy(&buf);
+                    match appinfo::parse(id, &text) {
+                        Some(a) => fetched.apps.push(a),
+                        None => {
+                            tracing::debug!("app {id}: {}", appinfo::why_unreadable(&text));
+                            fetched.unreadable.push(id);
+                        }
+                    }
+                }
                 (None, Some(h), Some(sha)) => remote.push(Remote {
                     id,
                     host: h.clone(),

@@ -4,7 +4,7 @@ use clap::{Args, Parser, Subcommand};
 
 /// Headless Steam client: download and update games, sync Steam Cloud saves.
 #[derive(Debug, Parser)]
-#[command(name = "steamcli", version, about)]
+#[command(name = "steamcli", bin_name = "steamcli", version, about)]
 pub struct Cli {
     /// Print results as JSON on stdout (messages still go to stderr).
     #[arg(long, global = true)]
@@ -13,6 +13,12 @@ pub struct Cli {
     /// More logging (-v info, -vv debug). RUST_LOG overrides it.
     #[arg(short, long, action = clap::ArgAction::Count, global = true)]
     pub verbose: u8,
+
+    /// Library folder (the one holding `steamapps`), e.g. a Steam library
+    /// like ~/.local/share/Steam. Default: steamcli's own,
+    /// ~/.local/share/steamcli/library.
+    #[arg(long, global = true, env = "STEAMCLI_LIBRARY", value_name = "PATH")]
+    pub library: Option<std::path::PathBuf>,
 
     #[command(subcommand)]
     pub command: Command,
@@ -29,6 +35,57 @@ pub enum Command {
     /// Your library, and details of any app.
     #[command(subcommand)]
     Apps(AppsCommand),
+    /// Download and install a game (resumes an interrupted download).
+    Install(InstallArgs),
+    /// Update installed games.
+    Update(UpdateArgs),
+    /// Check every file of an installed game and repair what's wrong.
+    Verify(AppArg),
+    /// Remove an installed game.
+    Uninstall(UninstallArgs),
+    /// List the games installed in the library.
+    Installed,
+}
+
+#[derive(Debug, Args)]
+pub struct InstallArgs {
+    pub app_id: u32,
+    /// Which version: linux, windows (for Proton) or macos. Default: Linux
+    /// when the game has one.
+    #[arg(long, value_parser = ["linux", "windows", "macos"])]
+    pub os: Option<String>,
+    /// A beta branch (`apps info` lists them). Default: public.
+    #[arg(long)]
+    pub branch: Option<String>,
+    /// Steam's language name, e.g. english, german, french. Default: english.
+    #[arg(long)]
+    pub language: Option<String>,
+    /// Leave out the DLC you own.
+    #[arg(long)]
+    pub no_dlc: bool,
+}
+
+#[derive(Debug, Args)]
+pub struct UpdateArgs {
+    /// Games to update.
+    #[arg(required_unless_present = "all", conflicts_with = "all")]
+    pub app_ids: Vec<u32>,
+    /// Update every installed game.
+    #[arg(long)]
+    pub all: bool,
+}
+
+#[derive(Debug, Args)]
+pub struct AppArg {
+    pub app_id: u32,
+}
+
+#[derive(Debug, Args)]
+pub struct UninstallArgs {
+    pub app_id: u32,
+    /// Don't ask for confirmation.
+    #[arg(short, long)]
+    pub yes: bool,
 }
 
 #[derive(Debug, Subcommand)]
@@ -96,5 +153,39 @@ mod tests {
             Command::Apps(AppsCommand::Info(InfoArgs { app_id: 440 }))
         ));
         assert!(Cli::try_parse_from(["steamcli", "apps", "info", "tf2"]).is_err());
+    }
+
+    #[test]
+    fn parses_install_commands() {
+        let cli = Cli::try_parse_from([
+            "steamcli",
+            "install",
+            "500",
+            "--os",
+            "windows",
+            "--no-dlc",
+            "--library",
+            "/g",
+        ])
+        .unwrap();
+        assert_eq!(cli.library.as_deref(), Some(std::path::Path::new("/g")));
+        let Command::Install(args) = cli.command else {
+            panic!("not install");
+        };
+        assert_eq!(
+            (args.app_id, args.os.as_deref(), args.no_dlc),
+            (500, Some("windows"), true)
+        );
+        assert!(Cli::try_parse_from(["steamcli", "install", "1", "--os", "amiga"]).is_err());
+        assert!(
+            Cli::try_parse_from(["steamcli", "update"]).is_err(),
+            "ids or --all"
+        );
+        assert!(Cli::try_parse_from(["steamcli", "update", "1", "--all"]).is_err());
+        let all = Cli::try_parse_from(["steamcli", "update", "--all"]).unwrap();
+        assert!(matches!(
+            all.command,
+            Command::Update(UpdateArgs { all: true, .. })
+        ));
     }
 }

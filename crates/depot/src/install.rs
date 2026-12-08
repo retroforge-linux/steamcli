@@ -311,6 +311,12 @@ pub fn resolve_inside(dir: &Path, rel: &str) -> Result<PathBuf> {
     resolve_inside_opts(dir, rel, false)
 }
 
+/// Like [`resolve_inside`], but the last component may itself be a symlink
+/// (the link, not its target, is what the caller acts on: e.g. removes).
+pub fn resolve_inside_allow_link(dir: &Path, rel: &str) -> Result<PathBuf> {
+    resolve_inside_opts(dir, rel, true)
+}
+
 #[cfg(unix)]
 fn validate_symlink_target(dir: &Path, link_path: &Path, target: &str) -> Result<()> {
     if target.is_empty() || target.contains('\0') {
@@ -1008,7 +1014,7 @@ mod resume_tests {
 
     async fn run(dir: &Path, have: &[usize]) -> Result<Report> {
         install(
-            Arc::new(Cdn::new(Vec::new())),
+            Arc::new(Cdn::new(Vec::new()).unwrap()),
             dir,
             vec![job(dir, have)],
             Arc::new(Progress::default()),
@@ -1117,7 +1123,7 @@ mod security_tests {
         let _ = fs::remove_dir_all(&root);
         let dir = root.join("game");
         fs::create_dir_all(&dir).unwrap();
-        let cdn = Arc::new(Cdn::new(vec![]));
+        let cdn = Arc::new(Cdn::new(vec![]).unwrap());
 
         let mut bad_names = vec![
             "../escaped.txt",
@@ -1176,7 +1182,7 @@ mod security_tests {
         fs::create_dir_all(&dir).unwrap();
         fs::create_dir_all(&outside).unwrap();
         std::os::unix::fs::symlink(&outside, dir.join("sub")).unwrap();
-        let cdn = Arc::new(Cdn::new(vec![]));
+        let cdn = Arc::new(Cdn::new(vec![]).unwrap());
 
         let m = Manifest {
             depot: 1,

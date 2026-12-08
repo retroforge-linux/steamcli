@@ -151,7 +151,7 @@ mod tests {
             z.finish().unwrap();
         }
         let key = [9u8; 32];
-        let enc = crate::crypto::symmetric_encrypt_for_tests(buf.get_ref(), &key, [1u8; 16]);
+        let enc = crate::crypto::symmetric_encrypt(buf.get_ref(), &key, [1u8; 16]);
         let out = decode(&enc, &key).unwrap();
         assert_eq!(out, b"chunk payload");
         assert!(verify(&out, Sha1::digest(b"chunk payload").as_slice()));

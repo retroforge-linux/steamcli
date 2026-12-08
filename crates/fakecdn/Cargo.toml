@@ -1,0 +1,16 @@
+[package]
+name = "fakecdn"
+description = "In-process fake Steam CDN for tests (plain http, real manifest and chunk formats)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+depot = { workspace = true, features = ["test-support"] }
+axum.workspace = true
+tokio = { workspace = true, features = ["net"] }
+sha1.workspace = true
+rand.workspace = true
+zip = { version = "9", default-features = false, features = ["deflate"] }

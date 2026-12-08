@@ -19,6 +19,7 @@ pub const CLIENT_ACKNOWLEDGE_CLAN_INVITE: u32 = 745;
 pub const CLIENT_LOGON: u32 = 5514;
 pub const CLIENT_WALLET_INFO_UPDATE: u32 = 5528;
 pub const CLIENT_GET_DEPOT_DECRYPTION_KEY: u32 = 5438;
+pub const CLIENT_GET_DEPOT_DECRYPTION_KEY_RESPONSE: u32 = 5439;
 /// Add a free game to the account (answered with 5573).
 pub const CLIENT_REQUEST_FREE_LICENSE: u32 = 5572;
 pub const CLIENT_EMAIL_ADDR_INFO: u32 = 5456;

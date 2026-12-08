@@ -14,7 +14,7 @@ CARGO_VOLUME ?= steamcli-cargo
 # Line coverage gate (project rule: 80%).
 COV_MIN      ?= 80
 # Generated protobuf code, the CLI entry point and test-only crates aren't counted.
-COV_IGNORE   ?= (crates/proto/|crates/fakecm/|apps/steamcli/src/main.rs)
+COV_IGNORE   ?= (crates/proto/|crates/fakecm/|crates/fakecdn/|apps/steamcli/src/main.rs)
 
 DOCKER_RUN = docker run --rm $(DOCKER_TTY) \
 	-u $(shell id -u):$(shell id -g) \

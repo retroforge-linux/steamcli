@@ -807,6 +807,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "fakecdn"
+version = "0.1.0"
+dependencies = [
+ "axum",
+ "depot",
+ "rand 0.8.8",
+ "sha1 0.10.7",
+ "tokio",
+ "zip",
+]
+
+[[package]]
 name = "fakecm"
 version = "0.1.0"
 dependencies = [
@@ -2532,6 +2544,8 @@ dependencies = [
  "axum",
  "base64 0.22.1",
  "clap",
+ "depot",
+ "fakecdn",
  "fakecm",
  "flate2",
  "net",
@@ -2558,6 +2572,8 @@ dependencies = [
  "auth",
  "axum",
  "base64 0.22.1",
+ "depot",
+ "fakecdn",
  "fakecm",
  "flate2",
  "futures-util",

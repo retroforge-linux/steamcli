@@ -279,11 +279,12 @@ async fn apps_list_shows_owned_games() {
     assert!(out.status.success(), "{}", text(&out.stderr));
     let stdout = text(&out.stdout);
     let lines: Vec<&str> = stdout.lines().collect();
-    assert_eq!(lines.len(), 4, "{stdout}");
+    assert_eq!(lines.len(), 5, "{stdout}");
     assert!(lines[0].contains("APPID") && lines[0].contains("PLATFORMS"));
     assert!(lines[1].contains("70") && lines[1].contains("Half-Life"));
     assert!(lines[2].contains("440") && lines[2].contains("windows, linux"));
-    assert_eq!(lines[3], "2 apps");
+    assert!(lines[3].contains("500") && lines[3].contains("Tiny Game"));
+    assert_eq!(lines[4], "3 apps");
 }
 
 #[tokio::test]
@@ -301,7 +302,7 @@ async fn apps_list_all_as_json() {
         .iter()
         .map(|a| a["app_id"].as_u64().unwrap())
         .collect();
-    assert_eq!(ids, vec![70, 440, 441]);
+    assert_eq!(ids, vec![70, 440, 441, 600, 500]);
     assert_eq!(apps[2]["kind"], "dlc");
     assert_eq!(apps[2]["parent"], 440);
     assert!(apps[0].get("parent").is_none());

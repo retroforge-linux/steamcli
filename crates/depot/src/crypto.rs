@@ -42,8 +42,9 @@ pub fn decrypt_filename(b64: &str, key: &[u8]) -> Result<String> {
     Ok(String::from_utf8_lossy(&plain[..end]).into_owned())
 }
 
-#[cfg(test)]
-pub(crate) fn symmetric_encrypt_for_tests(plain: &[u8], key: &[u8], iv: [u8; 16]) -> Vec<u8> {
+/// The inverse of [`symmetric_decrypt`], for building test content.
+#[cfg(any(test, feature = "test-support"))]
+pub fn symmetric_encrypt(plain: &[u8], key: &[u8], iv: [u8; 16]) -> Vec<u8> {
     use aes::cipher::{BlockEncryptMut, block_padding::Pkcs7};
     type CbcEnc = cbc::Encryptor<Aes256>;
     type EcbEnc = ecb::Encryptor<Aes256>;
@@ -70,7 +71,7 @@ mod tests {
     #[test]
     fn roundtrip() {
         let key = [7u8; 32];
-        let data = symmetric_encrypt_for_tests(b"hello depot", &key, [3u8; 16]);
+        let data = symmetric_encrypt(b"hello depot", &key, [3u8; 16]);
         assert_eq!(symmetric_decrypt(&data, &key).unwrap(), b"hello depot");
     }
 }

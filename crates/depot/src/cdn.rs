@@ -19,6 +19,17 @@ pub struct Cdn {
     servers: Mutex<Vec<(Server, f64)>>,
 }
 
+impl Server {
+    fn scheme(&self) -> &'static str {
+        if self.https { "https" } else { "http" }
+    }
+}
+
+fn is_local(host: &str) -> bool {
+    let name = host.rsplit_once(':').map_or(host, |(h, _)| h);
+    matches!(name, "127.0.0.1" | "localhost")
+}
+
 pub fn valid_host(host: &str) -> bool {
     !host.is_empty()
         && host
@@ -27,26 +38,44 @@ pub fn valid_host(host: &str) -> bool {
 }
 
 impl Cdn {
-    pub fn new(servers: Vec<Server>) -> Self {
+    /// HTTPS servers only (others are dropped).
+    pub fn new(servers: Vec<Server>) -> Result<Self> {
+        Self::build(servers, false)
+    }
+
+    /// Also plain-http servers on this machine (127.0.0.1, localhost): for
+    /// tests against a local fake CDN. Chunks are SHA-1 checked either way.
+    pub fn with_local_http(servers: Vec<Server>) -> Result<Self> {
+        Self::build(servers, true)
+    }
+
+    fn build(servers: Vec<Server>, local_http: bool) -> Result<Self> {
         ensure_crypto_provider();
-        let http = reqwest::Client::builder()
+        let builder = reqwest::Client::builder()
             .user_agent("Valve/Steam HTTP Client 1.0")
             .timeout(Duration::from_secs(60))
             .pool_max_idle_per_host(32)
-            .https_only(true)
-            .http1_only()
-            .build()
-            .expect("http client");
+            .https_only(!local_http)
+            .http1_only();
+        // Plain http is for a local fake CDN: never followed anywhere else.
+        let builder = if local_http {
+            builder.redirect(reqwest::redirect::Policy::none())
+        } else {
+            builder
+        };
+        let http = builder.build()?;
+        let allowed =
+            |s: &Server| valid_host(&s.host) && (s.https || (local_http && is_local(&s.host)));
         let mut s: Vec<(Server, f64)> = servers
             .into_iter()
-            .filter(|s| s.https && valid_host(&s.host))
+            .filter(allowed)
             .map(|s| (s, 0.0))
             .collect();
         s.sort_by(|a, b| a.0.load.total_cmp(&b.0.load));
-        Self {
+        Ok(Self {
             http,
             servers: Mutex::new(s),
-        }
+        })
     }
 
     pub fn server_count(&self) -> usize {
@@ -63,9 +92,9 @@ impl Cdn {
             .iter()
             .map(|s| s.0.clone())
             .collect();
-        let mut timed = Vec::new();
-        for s in list.into_iter().take(8) {
-            let url = format!("https://{}/", s.host);
+        // All at once: at most one timeout's wait.
+        let probes = list.into_iter().take(8).map(|s| async move {
+            let url = format!("{}://{}/", s.scheme(), s.host);
             let start = Instant::now();
             let ok = tokio::time::timeout(Duration::from_secs(3), self.http.head(&url).send())
                 .await
@@ -75,8 +104,9 @@ impl Cdn {
             } else {
                 10_000.0
             };
-            timed.push((s, ms));
-        }
+            (s, ms)
+        });
+        let mut timed: Vec<(Server, f64)> = futures_util::future::join_all(probes).await;
         if !timed.is_empty() {
             timed.sort_by(|a, b| a.1.total_cmp(&b.1));
             tracing::info!(
@@ -114,7 +144,7 @@ impl Cdn {
         let mut last = None;
         for attempt in 0..5 {
             let s = self.pick(attempt)?;
-            let url = format!("https://{}{}", s.host, path);
+            let url = format!("{}://{}{}", s.scheme(), s.host, path);
             match self
                 .http
                 .get(&url)
@@ -185,7 +215,8 @@ mod tests {
                 https: true,
                 load: 50.0,
             },
-        ]);
+        ])
+        .unwrap();
         assert_eq!(c.server_count(), 1);
         assert_eq!(c.pick(0).unwrap().host, "tls.example.com");
 
@@ -193,8 +224,33 @@ mod tests {
             host: "plain.example.com".into(),
             https: false,
             load: 0.0,
-        }]);
+        }])
+        .unwrap();
         assert_eq!(only_http.server_count(), 0);
         assert!(matches!(only_http.pick(0), Err(Error::NoServers)));
+    }
+
+    #[test]
+    fn local_http_only_for_this_machine() {
+        let server = |host: &str| Server {
+            host: host.into(),
+            https: false,
+            load: 0.0,
+        };
+        let c = Cdn::with_local_http(vec![
+            server("127.0.0.1:8080"),
+            server("localhost:1"),
+            server("cdn.example.com"),
+            server("127.0.0.1.evil.com"),
+        ])
+        .unwrap();
+        assert_eq!(c.server_count(), 2);
+        assert_eq!(c.pick(0).unwrap().scheme(), "http");
+        assert_eq!(
+            Cdn::new(vec![server("127.0.0.1:8080")])
+                .unwrap()
+                .server_count(),
+            0
+        );
     }
 }

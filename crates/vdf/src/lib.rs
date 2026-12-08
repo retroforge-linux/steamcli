@@ -118,6 +118,29 @@ impl Obj {
         self.0.push((key.into(), Value::Obj(value)));
         self
     }
+    /// Replace the first `key` (case-insensitive; other copies are dropped)
+    /// or append it, keeping everything else in order.
+    pub fn set(mut self, key: &str, value: Value) -> Self {
+        match self.0.iter().position(|(k, _)| k.eq_ignore_ascii_case(key)) {
+            Some(i) => {
+                self.0[i].1 = value;
+                let mut seen = 0;
+                self.0.retain(|(k, _)| {
+                    !k.eq_ignore_ascii_case(key) || {
+                        seen += 1;
+                        seen == 1
+                    }
+                });
+            }
+            None => self.0.push((key.into(), value)),
+        }
+        self
+    }
+    /// Without any `key` (case-insensitive).
+    pub fn without(mut self, key: &str) -> Self {
+        self.0.retain(|(k, _)| !k.eq_ignore_ascii_case(key));
+        self
+    }
 }
 
 /// Parse a whole document. The result is the top-level object, which usually
@@ -288,6 +311,24 @@ mod tests {
             back.path(&["AppState"]).unwrap().str("installdir"),
             Some("Team \"F\" 2")
         );
+    }
+
+    #[test]
+    fn set_replaces_in_place_and_without_removes() {
+        let o = Obj::default()
+            .with("a", "1")
+            .with("Name", "old")
+            .with("name", "dup")
+            .with("z", "2");
+
+        let o = o
+            .set("NAME", Value::Str("new".into()))
+            .set("added", Value::Str("3".into()));
+
+        let keys: Vec<&str> = o.0.iter().map(|(k, _)| k.as_str()).collect();
+        assert_eq!(keys, vec!["a", "Name", "z", "added"]);
+        assert_eq!(o.str("name"), Some("new"));
+        assert_eq!(o.without("A").0.len(), 3);
     }
 
     #[test]
