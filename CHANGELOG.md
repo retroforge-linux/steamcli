@@ -6,8 +6,8 @@
   arguments, working folder, type, and the OS, architecture, branch and DLC
   they are for); `--json` has them as `launch`, so a frontend can start an
   installed game without Steam's client.
-- `apps info` shows what Valve's Deck test runs the game with
-  (`deck_runtime`: "native" or a Proton), and on Valve's compatibility tool
+- `apps info` shows what Valve's Deck and Steam Frame tests run the game with
+  (`deck_runtime`, `frame_runtime`: "native" or a Proton), and on Valve's compatibility tool
   lists (apps 891390 and 3043620) the games mapped to a tool
   (`tool_mappings`), so a frontend can pick the build Steam would.
 
