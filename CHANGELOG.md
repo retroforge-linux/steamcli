@@ -1,5 +1,16 @@
 # Changelog
 
+## Unreleased
+
+- `apps info` shows the app's launch entries (`config/launch`: executable,
+  arguments, working folder, type, and the OS, architecture, branch and DLC
+  they are for); `--json` has them as `launch`, so a frontend can start an
+  installed game without Steam's client.
+- `apps info` shows what Valve's Deck test runs the game with
+  (`deck_runtime`: "native" or a Proton), and on Valve's compatibility tool
+  lists (apps 891390 and 3043620) the games mapped to a tool
+  (`tool_mappings`), so a frontend can pick the build Steam would.
+
 ## 0.1.0 — 2026-12-08
 
 First release: static binaries for Linux on x86_64 and aarch64 (musl, no

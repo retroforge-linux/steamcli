@@ -175,6 +175,9 @@ mod tests {
             depots: vec![],
             branches: vec![],
             cloud: None,
+            launch: Vec::new(),
+            deck_runtime: String::new(),
+            tool_mappings: Vec::new(),
         }
     }
 
