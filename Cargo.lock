@@ -2529,9 +2529,11 @@ name = "steamcli"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "axum",
  "base64 0.22.1",
  "clap",
  "fakecm",
+ "flate2",
  "net",
  "proto",
  "rand 0.8.8",
@@ -2541,6 +2543,7 @@ dependencies = [
  "rustls",
  "serde",
  "serde_json",
+ "sha1 0.10.7",
  "steamcli-core",
  "tempfile",
  "tokio",
@@ -2556,6 +2559,8 @@ dependencies = [
  "axum",
  "base64 0.22.1",
  "fakecm",
+ "flate2",
+ "futures-util",
  "keyring-core",
  "net",
  "proto",
@@ -2566,10 +2571,12 @@ dependencies = [
  "rustls",
  "serde",
  "serde_json",
+ "sha1 0.10.7",
  "tempfile",
  "thiserror",
  "tokio",
  "tracing",
+ "vdf",
  "zbus-secret-service-keyring-store",
 ]
 

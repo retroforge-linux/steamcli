@@ -1,5 +1,6 @@
 mod cli;
 mod commands;
+mod format;
 
 use clap::Parser;
 use cli::{Cli, Command};
@@ -15,6 +16,7 @@ async fn main() {
         Command::Login(args) => commands::login::run(args, out).await,
         Command::Logout => commands::account::logout(out).await,
         Command::Whoami => commands::account::whoami(out).await,
+        Command::Apps(cmd) => commands::apps::run(cmd, out).await,
     };
     let code = match result {
         Ok(()) => 0,

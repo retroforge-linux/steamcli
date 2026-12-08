@@ -26,6 +26,30 @@ pub enum Command {
     Logout,
     /// Check the saved login with Steam and show the account.
     Whoami,
+    /// Your library, and details of any app.
+    #[command(subcommand)]
+    Apps(AppsCommand),
+}
+
+#[derive(Debug, Subcommand)]
+pub enum AppsCommand {
+    /// List the games and applications you own.
+    List(ListArgs),
+    /// Show an app's platforms, branches, depots and Steam Cloud quota.
+    Info(InfoArgs),
+}
+
+#[derive(Debug, Args)]
+pub struct ListArgs {
+    /// Every type: also DLC, tools, soundtracks, videos, …
+    #[arg(long)]
+    pub all: bool,
+}
+
+#[derive(Debug, Args)]
+pub struct InfoArgs {
+    /// The app's id, as in store.steampowered.com/app/<id>.
+    pub app_id: u32,
 }
 
 #[derive(Debug, Args)]
@@ -57,5 +81,20 @@ mod tests {
             cli.command,
             Command::Login(LoginArgs { terminal: true })
         ));
+    }
+
+    #[test]
+    fn parses_apps_subcommands() {
+        let list = Cli::try_parse_from(["steamcli", "apps", "list", "--all"]).unwrap();
+        assert!(matches!(
+            list.command,
+            Command::Apps(AppsCommand::List(ListArgs { all: true }))
+        ));
+        let info = Cli::try_parse_from(["steamcli", "apps", "info", "440"]).unwrap();
+        assert!(matches!(
+            info.command,
+            Command::Apps(AppsCommand::Info(InfoArgs { app_id: 440 }))
+        ));
+        assert!(Cli::try_parse_from(["steamcli", "apps", "info", "tf2"]).is_err());
     }
 }

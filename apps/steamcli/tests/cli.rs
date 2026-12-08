@@ -25,6 +25,7 @@ async fn env() -> Env {
     let plan = Arc::new(Plan::default());
     script_auth(&cm, plan.clone());
     script_logon(&cm, 1);
+    common::library::script_library(&cm).await;
     Env {
         cm,
         plan,
@@ -266,4 +267,86 @@ fn wait_with_timeout(mut child: Child, timeout: Duration) -> Output {
         std::thread::sleep(Duration::from_millis(50));
     }
     child.wait_with_output().unwrap()
+}
+
+#[tokio::test]
+async fn apps_list_shows_owned_games() {
+    let env = env().await;
+    env.save_credentials();
+
+    let out = env.run(&["apps", "list"]).await;
+
+    assert!(out.status.success(), "{}", text(&out.stderr));
+    let stdout = text(&out.stdout);
+    let lines: Vec<&str> = stdout.lines().collect();
+    assert_eq!(lines.len(), 4, "{stdout}");
+    assert!(lines[0].contains("APPID") && lines[0].contains("PLATFORMS"));
+    assert!(lines[1].contains("70") && lines[1].contains("Half-Life"));
+    assert!(lines[2].contains("440") && lines[2].contains("windows, linux"));
+    assert_eq!(lines[3], "2 apps");
+}
+
+#[tokio::test]
+async fn apps_list_all_as_json() {
+    let env = env().await;
+    env.save_credentials();
+
+    let out = env.run(&["apps", "list", "--all", "--json"]).await;
+
+    assert!(out.status.success(), "{}", text(&out.stderr));
+    let apps: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    let ids: Vec<u64> = apps
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|a| a["app_id"].as_u64().unwrap())
+        .collect();
+    assert_eq!(ids, vec![70, 440, 441]);
+    assert_eq!(apps[2]["kind"], "dlc");
+    assert_eq!(apps[2]["parent"], 440);
+    assert!(apps[0].get("parent").is_none());
+}
+
+#[tokio::test]
+async fn apps_info_shows_details() {
+    let env = env().await;
+    env.save_credentials();
+
+    let out = env.run(&["apps", "info", "440"]).await;
+
+    assert!(out.status.success(), "{}", text(&out.stderr));
+    let stdout = text(&out.stdout);
+    assert!(stdout.starts_with("Team Fortress 2 (440)"), "{stdout}");
+    assert!(stdout.contains("Install dir:  Team Fortress 2"));
+    assert!(stdout.contains("Steam Cloud:  1000 B quota, 10 files max"));
+    assert!(stdout.contains("build 100") && stdout.contains("2023-11-14"));
+    assert!(stdout.contains("441") && stdout.contains("2.0 KiB"));
+}
+
+#[tokio::test]
+async fn apps_info_json_and_unknown_app() {
+    let env = env().await;
+    env.save_credentials();
+
+    let json = env.run(&["apps", "info", "70", "--json"]).await;
+    let unknown = env.run(&["apps", "info", "999"]).await;
+
+    let app: serde_json::Value = serde_json::from_slice(&json.stdout).unwrap();
+    assert_eq!(app["name"], "Half-Life");
+    assert_eq!(app["os_list"][0], "windows");
+    assert_eq!(unknown.status.code(), Some(1));
+    assert!(text(&unknown.stderr).contains("Steam has no app 999"));
+    let broken = env.run(&["apps", "info", "50"]).await;
+    assert_eq!(broken.status.code(), Some(1));
+    assert!(text(&broken.stderr).contains("could not read Steam's info for app 50"));
+}
+
+#[tokio::test]
+async fn apps_need_a_login() {
+    let env = env().await;
+
+    let out = env.run(&["apps", "list"]).await;
+
+    assert_eq!(out.status.code(), Some(1));
+    assert!(text(&out.stderr).contains("not logged in"));
 }

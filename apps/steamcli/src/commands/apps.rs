@@ -1,0 +1,218 @@
+//! `apps list` and `apps info`.
+
+use super::{Output, logon};
+use crate::cli::{AppsCommand, InfoArgs, ListArgs};
+use crate::format;
+use serde::Serialize;
+use std::fmt::Write;
+use steamcli_core::library::{self, AppInfo, ListFilter, appinfo::Depot};
+
+/// Longest name shown in full in the list.
+const MAX_NAME_WIDTH: usize = 48;
+
+pub async fn run(cmd: &AppsCommand, out: Output) -> anyhow::Result<()> {
+    match cmd {
+        AppsCommand::List(args) => list(args, out).await,
+        AppsCommand::Info(args) => info(args, out).await,
+    }
+}
+
+/// One line of `apps list --json`.
+#[derive(Serialize)]
+struct Listed<'a> {
+    app_id: u32,
+    name: &'a str,
+    kind: &'a str,
+    os_list: &'a [String],
+    #[serde(skip_serializing_if = "Option::is_none")]
+    parent: Option<u32>,
+}
+
+async fn list(args: &ListArgs, out: Output) -> anyhow::Result<()> {
+    let mut session = logon().await?;
+    let licenses = library::licenses(&mut session).await?;
+    let apps = library::owned_apps(&session, &licenses, ListFilter { all: args.all }).await?;
+    session.log_off().await;
+
+    let json: Vec<Listed> = apps
+        .iter()
+        .map(|a| Listed {
+            app_id: a.app_id,
+            name: &a.name,
+            kind: &a.kind,
+            os_list: &a.os_list,
+            parent: a.parent,
+        })
+        .collect();
+    out.result(&json, &list_table(&apps, args.all))
+}
+
+fn list_table(apps: &[AppInfo], with_kind: bool) -> String {
+    if apps.is_empty() {
+        return "No apps.".into();
+    }
+    let names: Vec<String> = apps.iter().map(|a| clean(&a.name)).collect();
+    let width = column_width(names.iter().map(String::as_str), "NAME").min(MAX_NAME_WIDTH);
+    let kind_width = column_width(apps.iter().map(|a| a.kind.as_str()), "TYPE");
+    let kind = |k: &str| {
+        if with_kind {
+            format!("{:<kind_width$}  ", clean(k))
+        } else {
+            String::new()
+        }
+    };
+    let mut s = String::new();
+    let _ = writeln!(
+        s,
+        "{:>8}  {}{:<width$}  PLATFORMS",
+        "APPID",
+        kind("TYPE"),
+        "NAME"
+    );
+    for (a, name) in apps.iter().zip(&names) {
+        let _ = writeln!(
+            s,
+            "{:>8}  {}{:<width$}  {}",
+            a.app_id,
+            kind(&a.kind),
+            truncate(name, width),
+            clean(&a.os_list.join(", "))
+        );
+    }
+    let _ = write!(s, "{} apps", apps.len());
+    s
+}
+
+fn column_width<'a>(values: impl Iterator<Item = &'a str>, header: &str) -> usize {
+    values
+        .map(|v| v.chars().count())
+        .chain([header.len()])
+        .max()
+        .unwrap_or(0)
+}
+
+/// Text from Steam without control characters, so it can't send escape
+/// sequences to the terminal.
+fn clean(s: &str) -> String {
+    s.chars().filter(|c| !c.is_control()).collect()
+}
+
+fn truncate(s: &str, width: usize) -> String {
+    if s.chars().count() <= width {
+        return s.to_string();
+    }
+    let mut t: String = s.chars().take(width.saturating_sub(1)).collect();
+    t.push('…');
+    t
+}
+
+async fn info(args: &InfoArgs, out: Output) -> anyhow::Result<()> {
+    let session = logon().await?;
+    let app = library::app_info(&session, args.app_id).await?;
+    session.log_off().await;
+    let Some(app) = app else {
+        anyhow::bail!("Steam has no app {}", args.app_id);
+    };
+    out.result(&app, &details(&app))
+}
+
+fn details(app: &AppInfo) -> String {
+    let mut s = String::new();
+    let none = || "-".to_string();
+    let _ = writeln!(s, "{} ({})", clean(&app.name), app.app_id);
+    let _ = writeln!(s, "Type:         {}", clean(&app.kind));
+    if let Some(parent) = app.parent {
+        let _ = writeln!(s, "Belongs to:   {parent}");
+    }
+    let platforms = Some(clean(&app.os_list.join(", "))).filter(|p| !p.is_empty());
+    let _ = writeln!(s, "Platforms:    {}", platforms.unwrap_or_else(none));
+    let install_dir = Some(clean(&app.install_dir)).filter(|d| !d.is_empty());
+    let _ = writeln!(s, "Install dir:  {}", install_dir.unwrap_or_else(none));
+    let cloud = app
+        .cloud
+        .as_ref()
+        .map(|c| format!("{} quota, {} files max", format::size(c.quota), c.max_files));
+    let _ = writeln!(s, "Steam Cloud:  {}", cloud.unwrap_or_else(|| "no".into()));
+    if !app.branches.is_empty() {
+        let _ = writeln!(s, "Branches:");
+        for b in &app.branches {
+            let lock = if b.password_required {
+                "  (password)"
+            } else {
+                ""
+            };
+            let _ = writeln!(
+                s,
+                "  {:<20} build {:<10} {}{lock}",
+                clean(&b.name),
+                b.build_id,
+                format::date(b.updated)
+            );
+        }
+    }
+    if !app.depots.is_empty() {
+        let _ = writeln!(s, "Depots:");
+        for d in &app.depots {
+            let _ = writeln!(s, "  {}", depot_line(d));
+        }
+    }
+    s.trim_end().to_string()
+}
+
+/// `id  platforms  size  name [notes]`; size from the public manifest.
+fn depot_line(d: &Depot) -> String {
+    let os = Some(clean(&d.os_list.join(","))).filter(|o| !o.is_empty());
+    let size = d
+        .manifests
+        .iter()
+        .find(|m| m.branch == "public")
+        .map(|m| m.size)
+        .filter(|&s| s > 0)
+        .or(Some(d.max_size).filter(|&s| s > 0))
+        .map(format::size);
+    let mut notes = Vec::new();
+    if !d.language.is_empty() {
+        notes.push(clean(&d.language));
+    }
+    if let Some(dlc) = d.dlc_app {
+        notes.push(format!("DLC {dlc}"));
+    }
+    if let Some(app) = d.from_app {
+        notes.push(format!("shared from {app}"));
+    }
+    let notes = if notes.is_empty() {
+        String::new()
+    } else {
+        format!(" [{}]", notes.join(", "))
+    };
+    format!(
+        "{:<10} {:<22} {:>10}  {}{notes}",
+        d.id,
+        os.unwrap_or_else(|| "all".into()),
+        size.unwrap_or_default(),
+        clean(&d.name)
+    )
+    .trim_end()
+    .to_string()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn truncates_long_names() {
+        assert_eq!(truncate("Portal", 10), "Portal");
+        assert_eq!(truncate("Portal 2: The Final Hours", 10), "Portal 2:…");
+    }
+
+    #[test]
+    fn strips_control_characters() {
+        assert_eq!(clean("Evil\u{1b}[2JGame\n"), "Evil[2JGame");
+    }
+
+    #[test]
+    fn empty_list() {
+        assert_eq!(list_table(&[], false), "No apps.");
+    }
+}

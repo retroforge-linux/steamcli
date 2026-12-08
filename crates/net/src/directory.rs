@@ -82,7 +82,8 @@ fn fallback() -> Result<Vec<String>> {
     reason = "ring lacks post-quantum key exchange; aws-lc-rs would need a C/cmake \
               build for the static musl cross-builds, and Steam doesn't require PQ"
 )]
-pub(crate) fn ensure_crypto_provider() {
+/// Install rustls's ring provider once; call before building an HTTP client.
+pub fn ensure_crypto_provider() {
     // An error only means a provider is already installed, which is fine.
     let _ = rustls::crypto::ring::default_provider().install_default();
 }

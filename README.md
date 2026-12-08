@@ -3,7 +3,8 @@
 A headless Steam client for Linux: install and update games, and sync Steam
 Cloud saves, from the command line.
 
-> Work in progress. Login is done; library, installs and Cloud sync follow.
+> Work in progress. Login and the library listing are done; installs and
+> Cloud sync follow.
 
 ## Usage
 
@@ -12,6 +13,8 @@ steamcli login              # prints a local URL and a QR code
 steamcli login --terminal   # account, password and Steam Guard code in the terminal
 steamcli whoami             # checks the saved login with Steam
 steamcli logout             # forgets the saved login on this computer
+steamcli apps list          # games, applications and demos you own (--all: every type)
+steamcli apps info 440      # platforms, branches, depots, Steam Cloud quota of any app
 ```
 
 `login` serves a page on `http://127.0.0.1:<port>/<random token>/` with a QR

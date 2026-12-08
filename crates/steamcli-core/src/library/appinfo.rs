@@ -1,0 +1,400 @@
+//! An app's PICS info (the text KeyValues `appinfo` document): name, type,
+//! platforms, depots, branches and Steam Cloud rules.
+//! Ported from SteamInRust's `client/src/pics.rs`.
+
+use serde::Serialize;
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct AppInfo {
+    pub app_id: u32,
+    pub name: String,
+    /// Lower-case `common/type`: game, dlc, application, tool, demo, …
+    pub kind: String,
+    /// `windows`, `linux`, `macos` (from `common/oslist`).
+    pub os_list: Vec<String>,
+    /// For DLC and demos: the app they belong to.
+    pub parent: Option<u32>,
+    /// Folder name under `steamapps/common`.
+    pub install_dir: String,
+    pub depots: Vec<Depot>,
+    /// `public` first, then most recently updated.
+    pub branches: Vec<Branch>,
+    pub cloud: Option<CloudConfig>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Depot {
+    pub id: u32,
+    pub name: String,
+    /// Empty: every OS.
+    pub os_list: Vec<String>,
+    /// `32`, `64` or empty.
+    pub arch: String,
+    /// Empty: every language.
+    pub language: String,
+    pub low_violence: bool,
+    /// Content of this DLC (installed only when it's owned).
+    pub dlc_app: Option<u32>,
+    /// Shared from another app (e.g. Steamworks redistributables).
+    pub from_app: Option<u32>,
+    pub max_size: u64,
+    pub manifests: Vec<DepotManifest>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct DepotManifest {
+    pub branch: String,
+    pub gid: u64,
+    /// Bytes on disk once installed (0 when Steam doesn't say).
+    pub size: u64,
+    /// Bytes to download (0 when Steam doesn't say).
+    pub download: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Branch {
+    pub name: String,
+    pub description: String,
+    pub build_id: u64,
+    /// Unix time of the last update.
+    pub updated: u64,
+    pub password_required: bool,
+}
+
+/// The `ufs` section: Steam Cloud quota and Auto-Cloud save locations.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct CloudConfig {
+    pub quota: u64,
+    pub max_files: u32,
+    pub save_files: Vec<SaveRule>,
+    pub root_overrides: Vec<RootOverride>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct SaveRule {
+    /// e.g. `WinMyDocuments`, `LinuxXdgDataHome`, `gameinstall`.
+    pub root: String,
+    pub path: String,
+    pub pattern: String,
+    pub recursive: bool,
+    /// Lower-case; empty means every platform.
+    pub platforms: Vec<String>,
+}
+
+/// "On `os`, use `use_instead` (+ `add_path`) instead of `root`".
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct RootOverride {
+    pub root: String,
+    pub os: String,
+    /// `oscompare` is `!=`: applies on every OS except `os`.
+    pub not_os: bool,
+    pub use_instead: String,
+    pub add_path: String,
+    pub transforms: Vec<(String, String)>,
+}
+
+/// Parse a PICS app info document (`"appinfo" { … }`).
+pub fn parse(app_id: u32, text: &str) -> Option<AppInfo> {
+    let kv = vdf::parse(text.trim_end_matches('\0')).ok()?;
+    let info = kv.obj("appinfo")?;
+    let common = info.obj("common")?;
+    Some(AppInfo {
+        app_id,
+        name: common.str("name").unwrap_or("Unknown").to_string(),
+        kind: common.str("type").unwrap_or_default().to_lowercase(),
+        os_list: split_list(common.str("oslist")),
+        parent: common.u64("parent").map(|p| p as u32).filter(|&p| p != 0),
+        install_dir: info
+            .obj("config")
+            .and_then(|c| c.str("installdir"))
+            .unwrap_or_default()
+            .to_string(),
+        depots: parse_depots(info),
+        branches: parse_branches(info),
+        cloud: parse_cloud(info),
+    })
+}
+
+/// `"windows,linux"` → `["windows", "linux"]` (lower-case, no blanks).
+fn split_list(s: Option<&str>) -> Vec<String> {
+    s.unwrap_or_default()
+        .split(',')
+        .map(|p| p.trim().to_lowercase())
+        .filter(|p| !p.is_empty())
+        .collect()
+}
+
+fn parse_depots(info: &vdf::Obj) -> Vec<Depot> {
+    let Some(depots) = info.obj("depots") else {
+        return Vec::new();
+    };
+    // Non-numeric keys ("branches", "baselanguages", …) aren't depots.
+    depots
+        .iter()
+        .filter_map(|(id, v)| Some(parse_depot(id.parse().ok()?, v.as_obj()?)))
+        .collect()
+}
+
+fn parse_depot(id: u32, o: &vdf::Obj) -> Depot {
+    let config = |k: &str| {
+        o.obj("config")
+            .and_then(|c| c.str(k))
+            .unwrap_or_default()
+            .to_string()
+    };
+    let manifests = o
+        .obj("manifests")
+        .map(|m| {
+            m.iter()
+                .filter_map(|(branch, val)| parse_manifest(branch, val))
+                .collect()
+        })
+        .unwrap_or_default();
+    Depot {
+        id,
+        name: o.str("name").unwrap_or_default().to_string(),
+        os_list: split_list(Some(&config("oslist"))),
+        arch: config("osarch"),
+        language: config("language"),
+        low_violence: config("lowviolence") == "1",
+        dlc_app: o.u64("dlcappid").map(|d| d as u32),
+        from_app: o.u64("depotfromapp").map(|a| a as u32),
+        max_size: o.u64("maxsize").unwrap_or(0),
+        manifests,
+    }
+}
+
+/// New format: `{ "gid" "size" "download" }`; old format: a plain gid.
+fn parse_manifest(branch: &str, val: &vdf::Value) -> Option<DepotManifest> {
+    let (gid, size, download) = match val {
+        vdf::Value::Obj(x) => (
+            x.u64("gid")?,
+            x.u64("size").unwrap_or(0),
+            x.u64("download").unwrap_or(0),
+        ),
+        vdf::Value::Str(s) => (s.parse().ok()?, 0, 0),
+    };
+    (gid != 0).then(|| DepotManifest {
+        branch: branch.to_string(),
+        gid,
+        size,
+        download,
+    })
+}
+
+fn parse_branches(info: &vdf::Obj) -> Vec<Branch> {
+    let Some(branches) = info.path(&["depots", "branches"]) else {
+        return Vec::new();
+    };
+    let mut out: Vec<Branch> = branches
+        .iter()
+        .filter_map(|(name, v)| {
+            let o = v.as_obj()?;
+            Some(Branch {
+                name: name.to_string(),
+                description: o.str("description").unwrap_or_default().to_string(),
+                build_id: o.u64("buildid").unwrap_or(0),
+                updated: o.u64("timeupdated").unwrap_or(0),
+                password_required: o.str("pwdrequired") == Some("1"),
+            })
+        })
+        .collect();
+    out.sort_by_key(|b| (b.name != "public", std::cmp::Reverse(b.updated)));
+    out
+}
+
+fn parse_cloud(info: &vdf::Obj) -> Option<CloudConfig> {
+    let ufs = info.obj("ufs")?;
+    let quota = ufs.u64("quota").unwrap_or(0);
+    let save_files: Vec<SaveRule> = objects(ufs.obj("savefiles")).map(parse_save_rule).collect();
+    let root_overrides = objects(ufs.obj("rootoverrides"))
+        .filter_map(parse_root_override)
+        .collect();
+    (quota > 0 || !save_files.is_empty()).then(|| CloudConfig {
+        quota,
+        max_files: ufs.u64("maxnumfiles").unwrap_or(0) as u32,
+        save_files,
+        root_overrides,
+    })
+}
+
+fn parse_save_rule(o: &vdf::Obj) -> SaveRule {
+    SaveRule {
+        root: o.str("root").unwrap_or_default().to_string(),
+        path: o.str("path").unwrap_or_default().to_string(),
+        pattern: o.str("pattern").unwrap_or("*").to_string(),
+        recursive: o.str("recursive") == Some("1"),
+        platforms: o
+            .obj("platforms")
+            .map(|p| {
+                p.iter()
+                    .filter_map(|(_, v)| Some(v.as_str()?.to_lowercase()))
+                    .collect()
+            })
+            .unwrap_or_default(),
+    }
+}
+
+fn parse_root_override(o: &vdf::Obj) -> Option<RootOverride> {
+    let os = match o.str("os")?.to_lowercase().as_str() {
+        "macos" | "osx" | "mac" => "macos",
+        "linux" => "linux",
+        "windows" => "windows",
+        _ => return None,
+    };
+    let transforms = objects(o.obj("pathtransforms"))
+        .filter_map(|t| {
+            Some((
+                t.str("find")?.to_string(),
+                t.str("replace").unwrap_or_default().to_string(),
+            ))
+        })
+        .collect();
+    Some(RootOverride {
+        root: o.str("root")?.to_string(),
+        os: os.to_string(),
+        not_os: o.str("oscompare") == Some("!="),
+        use_instead: o.str("useinstead").unwrap_or_default().to_string(),
+        add_path: o.str("addpath").unwrap_or_default().to_string(),
+        transforms,
+    })
+}
+
+/// The object values of a list-like section (`"0" { … } "1" { … }`).
+fn objects(section: Option<&vdf::Obj>) -> impl Iterator<Item = &vdf::Obj> {
+    section
+        .into_iter()
+        .flat_map(|s| s.iter().filter_map(|(_, v)| v.as_obj()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const TF2: &str = r#""appinfo"
+{
+    "appid" "440"
+    "common" { "name" "Team Fortress 2" "type" "Game" "oslist" "windows, linux,macos" }
+    "config" { "installdir" "Team Fortress 2" }
+    "depots"
+    {
+        "441" { "name" "TF2 Content" "maxsize" "1000"
+                "manifests" { "public" { "gid" "123" "size" "900" "download" "400" } "beta" "456" } }
+        "442" { "config" { "oslist" "linux" "osarch" "64" "language" "german" "lowviolence" "1" }
+                "manifests" { "public" "0" } "dlcappid" "999" }
+        "228990" { "depotfromapp" "228980" }
+        "branches"
+        {
+            "beta" { "buildid" "20" "timeupdated" "200" "pwdrequired" "1" "description" "Beta" }
+            "public" { "buildid" "10" "timeupdated" "100" }
+            "old" { "buildid" "5" "timeupdated" "50" }
+        }
+        "baselanguages" "english"
+    }
+    "ufs"
+    {
+        "quota" "100000" "maxnumfiles" "50"
+        "savefiles"
+        {
+            "0" { "root" "gameinstall" "path" "tf/cfg" "pattern" "*.cfg" "recursive" "1" }
+            "1" { "root" "LinuxXdgDataHome" "path" "tf2" "platforms" { "1" "Linux" } }
+        }
+        "rootoverrides"
+        {
+            "0" { "root" "gameinstall" "os" "MacOS" "oscompare" "=" "useinstead" "MacAppSupport" "addpath" "TF2"
+                  "pathtransforms" { "0" { "find" "cfg" "replace" "Config" } } }
+            "1" { "root" "WinMyDocuments" "os" "Windows" "oscompare" "!=" "useinstead" "LinuxHome" }
+            "2" { "root" "x" "os" "Amiga" }
+        }
+    }
+}
+"#;
+
+    #[test]
+    fn parses_common_and_config() {
+        let app = parse(440, TF2).unwrap();
+        assert_eq!(app.name, "Team Fortress 2");
+        assert_eq!(app.kind, "game");
+        assert_eq!(app.os_list, vec!["windows", "linux", "macos"]);
+        assert_eq!(app.install_dir, "Team Fortress 2");
+        assert_eq!(app.parent, None);
+    }
+
+    #[test]
+    fn parses_depots_with_both_manifest_formats() {
+        let app = parse(440, TF2).unwrap();
+        let ids: Vec<u32> = app.depots.iter().map(|d| d.id).collect();
+        assert_eq!(ids, vec![441, 442, 228990], "non-numeric keys skipped");
+        let content = &app.depots[0];
+        assert_eq!(content.name, "TF2 Content");
+        assert_eq!(content.max_size, 1000);
+        assert_eq!(
+            content.manifests,
+            vec![
+                DepotManifest {
+                    branch: "public".into(),
+                    gid: 123,
+                    size: 900,
+                    download: 400
+                },
+                DepotManifest {
+                    branch: "beta".into(),
+                    gid: 456,
+                    size: 0,
+                    download: 0
+                },
+            ]
+        );
+        let linux = &app.depots[1];
+        assert_eq!(linux.os_list, vec!["linux"]);
+        assert_eq!(
+            (linux.arch.as_str(), linux.language.as_str()),
+            ("64", "german")
+        );
+        assert!(linux.low_violence);
+        assert_eq!(linux.dlc_app, Some(999));
+        assert!(linux.manifests.is_empty(), "gid 0 means no manifest");
+        assert_eq!(app.depots[2].from_app, Some(228980));
+    }
+
+    #[test]
+    fn branches_put_public_first_then_newest() {
+        let mut branches = parse(440, TF2).unwrap().branches;
+        let names: Vec<&str> = branches.iter().map(|b| b.name.as_str()).collect();
+        assert_eq!(names, vec!["public", "beta", "old"]);
+        let beta = branches.remove(1);
+        assert!(beta.password_required);
+        assert_eq!((beta.build_id, beta.description.as_str()), (20, "Beta"));
+    }
+
+    #[test]
+    fn parses_cloud_rules_for_every_platform() {
+        let cloud = parse(440, TF2).unwrap().cloud.unwrap();
+        assert_eq!((cloud.quota, cloud.max_files), (100000, 50));
+        assert_eq!(cloud.save_files.len(), 2);
+        assert!(cloud.save_files[0].recursive);
+        assert_eq!(cloud.save_files[0].pattern, "*.cfg");
+        assert_eq!(cloud.save_files[1].platforms, vec!["linux"]);
+        assert_eq!(cloud.save_files[1].pattern, "*", "default pattern");
+        assert_eq!(cloud.root_overrides.len(), 2, "unknown OS skipped");
+        let mac = &cloud.root_overrides[0];
+        assert_eq!((mac.os.as_str(), mac.not_os), ("macos", false));
+        assert_eq!(
+            mac.transforms,
+            vec![("cfg".to_string(), "Config".to_string())]
+        );
+        assert!(cloud.root_overrides[1].not_os);
+    }
+
+    #[test]
+    fn minimal_and_broken_documents() {
+        let dlc = r#""appinfo" { "common" { "name" "Pack" "type" "DLC" "parent" "440" } }"#;
+        let app = parse(1, dlc).unwrap();
+        assert_eq!((app.kind.as_str(), app.parent), ("dlc", Some(440)));
+        assert!(app.depots.is_empty() && app.branches.is_empty() && app.cloud.is_none());
+        assert!(parse(1, "\"appinfo\" { }").is_none(), "no common section");
+        assert!(parse(1, "not vdf {").is_none());
+        let no_cloud = r#""appinfo" { "common" { "name" "x" } "ufs" { "quota" "0" } }"#;
+        assert!(parse(1, no_cloud).unwrap().cloud.is_none());
+    }
+}

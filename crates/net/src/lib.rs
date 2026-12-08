@@ -14,6 +14,7 @@ pub mod eresult;
 pub mod packet;
 
 pub use connection::Connection;
+pub use directory::ensure_crypto_provider;
 pub use packet::Packet;
 
 #[derive(Debug, thiserror::Error)]

@@ -1,12 +1,14 @@
 //! The subcommands, plus what they share: the token store and output.
 
 pub mod account;
+pub mod apps;
 pub mod login;
 
 use anyhow::Context;
 use serde::Serialize;
 use std::sync::Arc;
 use steamcli_core::credentials::{self, StoreKind, TokenStore};
+use steamcli_core::session::{self, Endpoint, Session};
 
 /// Where results go: human text or one JSON document on stdout.
 #[derive(Debug, Clone, Copy)]
@@ -43,4 +45,14 @@ pub async fn token_store() -> anyhow::Result<Arc<dyn TokenStore>> {
         Ok(credentials::open(kind, &dir)?)
     })
     .await
+}
+
+/// Connect and log on with the saved login.
+pub async fn logon() -> anyhow::Result<Session> {
+    let store = token_store().await?;
+    let creds = blocking(move || Ok(store.load()?))
+        .await?
+        .ok_or(steamcli_core::Error::NotLoggedIn)?;
+    let (conn, events) = session::connect(&Endpoint::from_env()).await?;
+    Ok(Session::logon(conn, events, &creds).await?)
 }

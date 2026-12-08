@@ -2,6 +2,7 @@
 //! library, installs and Cloud saves).
 
 pub mod credentials;
+pub mod library;
 pub mod login;
 pub mod paths;
 pub mod session;
@@ -32,6 +33,8 @@ pub enum Error {
     NoHome,
     #[error("{0}")]
     Config(String),
+    #[error("could not read Steam's info for app {0}")]
+    AppInfoUnreadable(u32),
 }
 
 pub type Result<T> = std::result::Result<T, Error>;

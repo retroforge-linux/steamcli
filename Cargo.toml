@@ -15,6 +15,7 @@ proto = { path = "crates/proto" }
 net = { path = "crates/net" }
 fakecm = { path = "crates/fakecm" }
 auth = { path = "crates/auth" }
+vdf = { path = "crates/vdf" }
 steamcli-core = { path = "crates/steamcli-core" }
 
 # Protocol
@@ -32,6 +33,7 @@ flate2 = "1"
 rsa = "0.9"
 rand = "0.8"
 base64 = "0.22"
+sha1 = "0.10"
 
 # Async + network
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "sync"] }

@@ -10,6 +10,8 @@ use rsa::{Pkcs1v15Encrypt, RsaPrivateKey};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 
+pub mod library;
+
 pub const STEAM_ID: u64 = 76561197960287930;
 pub const PASSWORD: &str = "hunter2";
 pub const CODE: &str = "ABCDE";
@@ -163,7 +165,7 @@ pub fn script_logon(cm: &FakeCm, eresult: i32) {
             client_sessionid: (eresult == 1).then_some(4242),
             ..Default::default()
         };
-        vec![
+        let mut replies = vec![
             // Unrelated traffic first: the session must skip it.
             Reply::new(
                 emsg::CLIENT_ACCOUNT_INFO,
@@ -180,6 +182,15 @@ pub fn script_logon(cm: &FakeCm, eresult: i32) {
                     ..Default::default()
                 },
             ),
-        ]
+        ];
+        // Like Steam: the licenses follow a successful logon unasked.
+        if eresult == 1 {
+            replies.push(Reply::new(
+                emsg::CLIENT_LICENSE_LIST,
+                CMsgProtoBufHeader::default(),
+                &library::license_list(),
+            ));
+        }
+        replies
     });
 }

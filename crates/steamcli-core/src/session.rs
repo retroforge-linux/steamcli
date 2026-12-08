@@ -106,7 +106,12 @@ pub struct Session {
     /// Steam's guess at our region; picks nearby content servers.
     pub cell_id: u32,
     heartbeat: JoinHandle<()>,
+    /// Messages worth keeping that arrived while logon waited for its answer.
+    early: Vec<Packet>,
 }
+
+/// Unsolicited messages kept if they arrive before the logon response.
+const KEEP_DURING_LOGON: &[u32] = &[emsg::CLIENT_LICENSE_LIST];
 
 impl Session {
     /// `ClientLogon` with the saved refresh token on a connection from [`connect`].
@@ -117,7 +122,8 @@ impl Session {
     ) -> Result<Session> {
         conn.set_session(creds.steam_id, 0);
         conn.send(emsg::CLIENT_LOGON, &logon_message(creds))?;
-        let reply = wait_for(&mut events, emsg::CLIENT_LOGON_RESPONSE).await?;
+        let mut early = Vec::new();
+        let reply = wait_keeping(&mut events, emsg::CLIENT_LOGON_RESPONSE, &mut early).await?;
         let resp: CMsgClientLogonResponse = reply.body()?;
         match resp.eresult() {
             eresult::OK => {}
@@ -141,6 +147,7 @@ impl Session {
             account_name: creds.account_name.clone(),
             cell_id: resp.cell_id(),
             heartbeat,
+            early,
         })
     }
 
@@ -150,7 +157,10 @@ impl Session {
 
     /// The next unsolicited message of type `want` (skipping others).
     pub async fn wait_for(&mut self, want: u32) -> Result<Packet> {
-        wait_for(&mut self.events, want).await
+        if let Some(i) = self.early.iter().position(|p| p.emsg == want) {
+            return Ok(self.early.remove(i));
+        }
+        wait_keeping(&mut self.events, want, &mut Vec::new()).await
     }
 
     /// Tell Steam we're leaving and wait until the message is on the wire
@@ -195,7 +205,8 @@ fn logon_message(creds: &Credentials) -> CMsgClientLogon {
 }
 
 /// Waits for `want`, failing on `ClientLoggedOff`, disconnect or timeout.
-async fn wait_for(events: &mut Events, want: u32) -> Result<Packet> {
+/// Skipped messages listed in [`KEEP_DURING_LOGON`] go to `kept`.
+async fn wait_keeping(events: &mut Events, want: u32, kept: &mut Vec<Packet>) -> Result<Packet> {
     let deadline = tokio::time::Instant::now() + WAIT_TIMEOUT;
     loop {
         let next = tokio::time::timeout_at(deadline, events.recv())
@@ -207,6 +218,7 @@ async fn wait_for(events: &mut Events, want: u32) -> Result<Packet> {
                 let off: CMsgClientLoggedOff = p.body()?;
                 return Err(net::Error::EResult(off.eresult(), String::new()).into());
             }
+            Some(p) if KEEP_DURING_LOGON.contains(&p.emsg) => kept.push(p),
             Some(_) => {}
             None => return Err(net::Error::Disconnected.into()),
         }

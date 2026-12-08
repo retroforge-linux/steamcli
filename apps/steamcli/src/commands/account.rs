@@ -1,8 +1,7 @@
 //! `whoami` and `logout`.
 
-use super::{Output, blocking, token_store};
+use super::{Output, blocking, logon, token_store};
 use serde::Serialize;
-use steamcli_core::session::{self, Endpoint, Session};
 
 #[derive(Serialize)]
 struct Account {
@@ -12,12 +11,7 @@ struct Account {
 
 /// Log on with the saved token: proves it still works.
 pub async fn whoami(out: Output) -> anyhow::Result<()> {
-    let store = token_store().await?;
-    let creds = blocking(move || Ok(store.load()?))
-        .await?
-        .ok_or(steamcli_core::Error::NotLoggedIn)?;
-    let (conn, events) = session::connect(&Endpoint::from_env()).await?;
-    let session = Session::logon(conn, events, &creds).await?;
+    let session = logon().await?;
     let account = Account {
         account_name: session.account_name.clone(),
         steam_id: session.steam_id,
