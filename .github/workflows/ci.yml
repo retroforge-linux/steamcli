@@ -23,12 +23,12 @@ jobs:
       NO_IMAGE_BUILD: "1"
       CARGO_VOLUME: ${{ github.workspace }}/.ci-cargo
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
-      - uses: docker/setup-buildx-action@v3
+      - uses: docker/setup-buildx-action@v4
 
       - name: Build toolchain image
-        uses: docker/build-push-action@v6
+        uses: docker/build-push-action@v7
         with:
           context: .
           target: toolchain
@@ -38,7 +38,7 @@ jobs:
           cache-to: type=gha,mode=max,scope=toolchain
 
       - name: Cache cargo registry and target
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: |
             .ci-cargo
@@ -62,7 +62,7 @@ jobs:
 
       # aarch64 test binaries run through QEMU (binfmt_misc, F flag: inside
       # the toolchain container too).
-      - uses: docker/setup-qemu-action@v3
+      - uses: docker/setup-qemu-action@v4
         with:
           platforms: arm64
 
@@ -75,7 +75,7 @@ jobs:
       - name: The aarch64 binary runs
         run: dist/steamcli-aarch64-linux-musl --version
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: steamcli-binaries
           path: dist/steamcli-*-linux-musl
