@@ -1,10 +1,12 @@
 # All builds run in Docker (see Dockerfile); nothing Rust is needed on the host.
 #
-#   make check      fmt, clippy, tests, cargo-deny
-#   make cov        tests with coverage (fails under COV_MIN % lines)
-#   make build      static x86_64 musl binary into dist/
-#   make shell      a shell in the toolchain container
-#   make run CMD=…  any command in the toolchain container
+#   make check         fmt, clippy, tests, cargo-deny
+#   make cov           tests with coverage (fails under COV_MIN % lines)
+#   make test-aarch64  the tests as aarch64 binaries (QEMU through binfmt_misc)
+#   make build         static musl binaries (x86_64, aarch64) into dist/
+#   make package       release archives + SHA256SUMS from the dist/ binaries
+#   make shell         a shell in the toolchain container
+#   make run CMD=…     any command in the toolchain container
 #
 # CARGO_VOLUME may be a named volume (default) or a host path (CI cache).
 # NO_IMAGE_BUILD=1 skips `docker build` when the image already exists (CI).
@@ -14,7 +16,10 @@ CARGO_VOLUME ?= steamcli-cargo
 # Line coverage gate (project rule: 80%).
 COV_MIN      ?= 80
 # Generated protobuf code, the CLI entry point and test-only crates aren't counted.
-COV_IGNORE   ?= (crates/proto/|crates/fakecm/|crates/fakecdn/|apps/steamcli/src/main.rs)
+COV_IGNORE   ?= (crates/proto/|crates/fakecm/|crates/fakecdn/|crates/fakecloud/|apps/steamcli/src/main.rs)
+# CPUs of the release binaries (each <arch>-unknown-linux-musl).
+ARCHES       ?= x86_64 aarch64
+VERSION      := $(shell sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n 1)
 
 DOCKER_RUN = docker run --rm $(DOCKER_TTY) \
 	-u $(shell id -u):$(shell id -g) \
@@ -27,7 +32,8 @@ DOCKER_RUN = docker run --rm $(DOCKER_TTY) \
 DOCKER_TTY := $(shell [ -t 0 ] && echo -it)
 IMAGE_DEP  := $(if $(NO_IMAGE_BUILD),,image)
 
-.PHONY: image check fmt fmt-fix clippy test cov deny build shell run clean
+.PHONY: image check fmt fmt-fix clippy test test-aarch64 cov deny build package \
+	version notes shell run clean
 
 image:
 	docker build -q --target toolchain -t $(IMAGE) . >/dev/null
@@ -53,10 +59,30 @@ cov: $(IMAGE_DEP)
 deny: $(IMAGE_DEP)
 	$(DOCKER_RUN) cargo deny --locked check
 
+test-aarch64: $(IMAGE_DEP)
+	$(DOCKER_RUN) scripts/cross-test.sh aarch64-unknown-linux-musl
+
 build: $(IMAGE_DEP)
-	$(DOCKER_RUN) cargo zigbuild --release --locked -p steamcli --target x86_64-unknown-linux-musl
+	$(DOCKER_RUN) cargo zigbuild --release --locked -p steamcli \
+		$(foreach a,$(ARCHES),--target $(a)-unknown-linux-musl)
 	mkdir -p dist
-	cp target/x86_64-unknown-linux-musl/release/steamcli dist/steamcli-x86_64-linux-musl
+	$(foreach a,$(ARCHES),cp target/$(a)-unknown-linux-musl/release/steamcli dist/steamcli-$(a)-linux-musl;)
+
+# On the host (tar, sha256sum): the binaries from `make build`, or from
+# CI artifacts put in dist/. Archives are reproducible (sorted, fixed
+# owner and times).
+package:
+	@test -n "$(VERSION)" || { echo "no version in Cargo.toml" >&2; exit 1; }
+	rm -rf dist/pkg dist/*.tar.gz dist/SHA256SUMS
+	$(foreach a,$(ARCHES),scripts/package.sh $(VERSION) $(a) &&) true
+	cd dist && sha256sum *.tar.gz > SHA256SUMS
+
+version:
+	@echo $(VERSION)
+
+# This version's section of CHANGELOG.md (the release notes).
+notes:
+	@awk '/^## /{on = ($$2 == "$(VERSION)")} on' CHANGELOG.md
 
 shell: $(IMAGE_DEP)
 	$(DOCKER_RUN) bash

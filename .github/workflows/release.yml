@@ -1,0 +1,58 @@
+name: Release
+
+# Push a tag `v<version>` (the version in Cargo.toml, with a section in
+# CHANGELOG.md): the CI checks run, then the release is made from their
+# binaries: archives, SHA256SUMS, build provenance, the changelog as notes.
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+jobs:
+  version:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: The tag is Cargo.toml's version, with release notes
+        run: |
+          test "$GITHUB_REF_NAME" = "v$(make -s version)"
+          make -s notes | grep -q .
+
+  check:
+    needs: version
+    uses: ./.github/workflows/ci.yml
+
+  release:
+    needs: check
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write # the release
+      id-token: write # build provenance
+      attestations: write
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: steamcli-binaries
+          path: dist
+
+      - name: Archives and checksums
+        run: |
+          chmod +x dist/steamcli-*-linux-musl
+          make package
+
+      - uses: actions/attest-build-provenance@v2
+        with:
+          subject-path: dist/*.tar.gz
+
+      - name: GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          make -s notes > notes.md
+          gh release create "$GITHUB_REF_NAME" dist/*.tar.gz dist/SHA256SUMS \
+            --verify-tag --title "steamcli ${GITHUB_REF_NAME#v}" --notes-file notes.md

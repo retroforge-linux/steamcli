@@ -4,6 +4,8 @@ on:
   push:
     branches: [main]
   pull_request:
+  # The release workflow runs these checks first.
+  workflow_call:
 
 permissions:
   contents: read
@@ -58,11 +60,23 @@ jobs:
       - name: Tests with coverage
         run: make cov
 
-      - name: Static x86_64 binary
+      # aarch64 test binaries run through QEMU (binfmt_misc, F flag: inside
+      # the toolchain container too).
+      - uses: docker/setup-qemu-action@v3
+        with:
+          platforms: arm64
+
+      - name: Tests as aarch64 binaries
+        run: make test-aarch64
+
+      - name: Static binaries (x86_64, aarch64)
         run: make build
+
+      - name: The aarch64 binary runs
+        run: dist/steamcli-aarch64-linux-musl --version
 
       - uses: actions/upload-artifact@v4
         with:
-          name: steamcli-x86_64-linux-musl
-          path: dist/steamcli-x86_64-linux-musl
+          name: steamcli-binaries
+          path: dist/steamcli-*-linux-musl
           if-no-files-found: error

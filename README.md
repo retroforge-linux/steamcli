@@ -3,8 +3,23 @@
 A headless Steam client for Linux: install and update games, and sync Steam
 Cloud saves, from the command line.
 
-> Work in progress. Login, the library listing, installs and Cloud sync are
-> done; polish and aarch64 builds follow.
+Changes per release: `CHANGELOG.md`.
+
+## Install
+
+Static binaries for Linux on x86_64 and aarch64 (any distribution; see
+[Runtime requirements](#runtime-requirements)) are attached to each GitHub
+release, with a `SHA256SUMS` file:
+
+```sh
+arch=$(uname -m)   # x86_64 or aarch64
+sha256sum -c --ignore-missing SHA256SUMS   # in the folder with the archive
+tar -xzf steamcli-0.1.0-$arch-linux-musl.tar.gz
+install -m 0755 steamcli-0.1.0-$arch-linux-musl/steamcli ~/.local/bin/
+```
+
+Releases carry GitHub build provenance: `gh attestation verify
+steamcli-0.1.0-$arch-linux-musl.tar.gz --repo <owner>/<repo>`.
 
 ## Usage
 
@@ -167,19 +182,29 @@ SIGINT with `cancelled` (exit 130).
 Everything builds in Docker; no Rust toolchain is needed on the host.
 
 ```sh
-make check   # fmt, clippy (-D warnings), tests, cargo-deny
-make cov     # tests with line coverage gate
-make build   # static binary: dist/steamcli-x86_64-linux-musl
-make shell   # shell inside the toolchain container
+make check         # fmt, clippy (-D warnings), tests, cargo-deny
+make cov           # tests with line coverage gate
+make test-aarch64  # the tests again, as aarch64 binaries (QEMU)
+make build         # static binaries: dist/steamcli-{x86_64,aarch64}-linux-musl
+make package       # release archives + SHA256SUMS from those (reproducible)
+make shell         # shell inside the toolchain container
 make run CMD="cargo tree --workspace"
 ```
+
+`make test-aarch64` runs the aarch64 test binaries through the kernel's
+binfmt_misc and QEMU. Register it once if `/proc/sys/fs/binfmt_misc` has no
+`qemu-aarch64`: `docker run --privileged --rm tonistiigi/binfmt --install arm64`.
 
 The toolchain image (`Dockerfile`, target `toolchain`) pins Rust, Zig (the
 cross linker for static musl builds) and the cargo tools. The cargo registry
 is kept in the `steamcli-cargo` Docker volume and `target/` in the checkout,
 so rebuilds are incremental. Containers run as your user.
 
-CI (`.github/workflows/ci.yml`) runs the same `make` targets.
+CI (`.github/workflows/ci.yml`) runs the same `make` targets, both
+architectures included. To release: set the version in `Cargo.toml`, add
+its section to `CHANGELOG.md`, commit, then push a tag `v<version>`; the
+release workflow (`.github/workflows/release.yml`) runs the checks, then
+publishes the archives, `SHA256SUMS` and build provenance.
 
 ## Layout
 

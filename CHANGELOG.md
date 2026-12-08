@@ -1,0 +1,24 @@
+# Changelog
+
+## 0.1.0 — 2026-12-08
+
+First release: static binaries for Linux on x86_64 and aarch64 (musl, no
+dependencies but a CA bundle).
+
+- **Login** through a local web page (password and Steam Guard, or a QR
+  code for the Steam app), or in the terminal; the login is kept in the
+  system keyring or a 0600 file. `whoami`, `logout`.
+- **Library**: `apps list` (owned games, applications and demos), `apps
+  info` (platforms, branches, depots, Cloud quota).
+- **Installs** into a Steam-layout library (steamcli's own, or an existing
+  Steam library with `--library`): `install` (Linux version when there is
+  one, `--os`, `--branch`, `--language`, owned DLC), `update` (changed
+  chunks only; `--all`), `verify`, `uninstall`, `installed`. Downloads stop
+  on Ctrl-C and resume.
+- **Steam Cloud**: `cloud list`, `cloud sync` (both ways, against the last
+  sync; conflicts wait for `--prefer local|remote`; a save is only lost on
+  your say) and `cloud delete`. Saves go where Steam on Linux puts them,
+  Proton prefixes included.
+- **`--json`**: a JSON Lines event stream (results, progress, login state
+  with the QR code as a PNG, warnings, errors with stable codes) for
+  frontends.
