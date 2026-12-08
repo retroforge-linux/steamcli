@@ -25,6 +25,9 @@ pub struct AppInfo {
     /// `common/steam_deck_compatibility/configuration/recommended_runtime`: what Valve's Deck test
     /// runs the game with ("native", or a Proton such as "proton-10.0-3RC"); empty when it names none.
     pub deck_runtime: String,
+    /// The same from Valve's Steam Frame (arm64) test, `common/steam_frame_compatibility/configuration/
+    /// recommended_runtime`; empty for a game the Frame test has not covered.
+    pub frame_runtime: String,
     /// `extended/app_mappings`: on Valve's compatibility tool lists (apps 891390 and 3043620), the
     /// games Valve itself maps to a tool. Empty for every other app.
     #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -161,11 +164,8 @@ pub fn parse(app_id: u32, text: &str) -> Option<AppInfo> {
         branches: parse_branches(info),
         cloud: parse_cloud(info),
         launch: parse_launch(info),
-        deck_runtime: common
-            .path(&["steam_deck_compatibility", "configuration"])
-            .and_then(|c| c.str("recommended_runtime"))
-            .unwrap_or_default()
-            .to_string(),
+        deck_runtime: recommended_runtime(common, "steam_deck_compatibility"),
+        frame_runtime: recommended_runtime(common, "steam_frame_compatibility"),
         tool_mappings: parse_tool_mappings(info),
     })
 }
@@ -296,6 +296,14 @@ fn parse_branches(info: &vdf::Obj) -> Vec<Branch> {
         .collect();
     out.sort_by_key(|b| (b.name != "public", std::cmp::Reverse(b.updated)));
     out
+}
+
+fn recommended_runtime(common: &vdf::Obj, test: &str) -> String {
+    common
+        .path(&[test, "configuration"])
+        .and_then(|c| c.str("recommended_runtime"))
+        .unwrap_or_default()
+        .to_string()
 }
 
 fn parse_tool_mappings(info: &vdf::Obj) -> Vec<ToolMapping> {
@@ -524,9 +532,13 @@ mod tests {
     fn parses_deck_runtime_and_tool_mappings() {
         let game = r#""appinfo" { "common" { "name" "G" "type" "Game"
             "steam_deck_compatibility" { "category" "3"
-                "configuration" { "recommended_runtime" "proton-10.0-3RC" } } } }"#;
+                "configuration" { "recommended_runtime" "proton-10.0-3RC" } }
+            "steam_frame_compatibility" { "category" "3"
+                "configuration" { "recommended_runtime" "proton-stable" } } } }"#;
         let g = parse(70, game).unwrap();
         assert_eq!(g.deck_runtime, "proton-10.0-3RC");
+        assert_eq!(g.frame_runtime, "proton-stable");
+        assert!(parse(440, TF2).unwrap().frame_runtime.is_empty());
         assert!(g.tool_mappings.is_empty());
         assert!(parse(440, TF2).unwrap().deck_runtime.is_empty());
         let list = r#""appinfo" { "appid" "891390" "extended" { "app_mappings" {

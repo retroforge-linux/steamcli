@@ -750,6 +750,7 @@ mod tests {
             cloud: None,
             launch: Vec::new(),
             deck_runtime: String::new(),
+            frame_runtime: String::new(),
             tool_mappings: Vec::new(),
         };
         assert_eq!(
