@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+- `apps info` shows the app's launch entries (`config/launch`: executable,
+  arguments, working folder, type, and the OS, architecture, branch and DLC
+  they are for); `--json` has them as `launch`, so a frontend can start an
+  installed game without Steam's client.
+
 ## 0.1.0 — 2026-12-08
 
 First release: static binaries for Linux on x86_64 and aarch64 (musl, no

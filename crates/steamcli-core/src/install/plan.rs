@@ -175,6 +175,7 @@ mod tests {
             depots: vec![],
             branches: vec![],
             cloud: None,
+            launch: Vec::new(),
         }
     }
 

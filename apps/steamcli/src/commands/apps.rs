@@ -144,6 +144,33 @@ fn details(app: &AppInfo) -> String {
             );
         }
     }
+    if !app.launch.is_empty() {
+        let _ = writeln!(s, "Launch:");
+        for e in &app.launch {
+            let mut when = Vec::new();
+            if !e.os_list.is_empty() {
+                when.push(clean(&e.os_list.join(",")));
+            }
+            if !e.arch.is_empty() {
+                when.push(format!("{}-bit", clean(&e.arch)));
+            }
+            if !e.beta_key.is_empty() {
+                when.push(format!("branch {}", clean(&e.beta_key)));
+            }
+            let when = if when.is_empty() {
+                String::new()
+            } else {
+                format!(" [{}]", when.join(", "))
+            };
+            let _ = writeln!(
+                s,
+                "  {:<3} {} {}{when}",
+                clean(&e.id),
+                clean(&e.executable),
+                clean(&e.arguments)
+            );
+        }
+    }
     if !app.depots.is_empty() {
         let _ = writeln!(s, "Depots:");
         for d in &app.depots {

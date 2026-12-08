@@ -20,6 +20,33 @@ pub struct AppInfo {
     /// `public` first, then most recently updated.
     pub branches: Vec<Branch>,
     pub cloud: Option<CloudConfig>,
+    /// `config/launch`: how Steam starts the app, in Steam's order.
+    pub launch: Vec<LaunchEntry>,
+}
+
+/// One entry of `config/launch`: what Steam runs, and when it offers it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct LaunchEntry {
+    /// The entry's key ("0", "1", …).
+    pub id: String,
+    /// Relative to the game's folder, with Windows or Unix separators as
+    /// Steam stores them.
+    pub executable: String,
+    pub arguments: String,
+    /// Relative to the game's folder; empty: the executable's own folder.
+    pub working_dir: String,
+    pub description: String,
+    /// Lower-case `type`: `default`, `option1`, `none`, `server`, … (empty
+    /// when Steam gives none, which it treats as `default`).
+    pub kind: String,
+    /// `config/oslist`; empty: every OS.
+    pub os_list: Vec<String>,
+    /// `config/osarch`: `32`, `64` or empty.
+    pub arch: String,
+    /// `config/betakey`: only on that branch; empty: every branch.
+    pub beta_key: String,
+    /// `config/ownsdlc`: only for owners of these DLC.
+    pub owns_dlc: Vec<u32>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -115,6 +142,7 @@ pub fn parse(app_id: u32, text: &str) -> Option<AppInfo> {
         depots: parse_depots(info),
         branches: parse_branches(info),
         cloud: parse_cloud(info),
+        launch: parse_launch(info),
     })
 }
 
@@ -246,6 +274,35 @@ fn parse_branches(info: &vdf::Obj) -> Vec<Branch> {
     out
 }
 
+fn parse_launch(info: &vdf::Obj) -> Vec<LaunchEntry> {
+    let Some(launch) = info.path(&["config", "launch"]) else {
+        return Vec::new();
+    };
+    launch
+        .iter()
+        .filter_map(|(id, v)| {
+            let o = v.as_obj()?;
+            let config = |k: &str| o.obj("config").and_then(|c| c.str(k)).unwrap_or_default();
+            Some(LaunchEntry {
+                id: id.to_string(),
+                executable: o.str("executable").unwrap_or_default().to_string(),
+                arguments: o.str("arguments").unwrap_or_default().to_string(),
+                working_dir: o.str("workingdir").unwrap_or_default().to_string(),
+                description: o.str("description").unwrap_or_default().to_string(),
+                kind: o.str("type").unwrap_or_default().to_lowercase(),
+                os_list: split_list(Some(config("oslist"))),
+                arch: config("osarch").to_string(),
+                beta_key: config("betakey").to_string(),
+                owns_dlc: config("ownsdlc")
+                    .split(',')
+                    .filter_map(|d| d.trim().parse().ok())
+                    .collect(),
+            })
+        })
+        .filter(|e| !e.executable.is_empty())
+        .collect()
+}
+
 fn parse_cloud(info: &vdf::Obj) -> Option<CloudConfig> {
     let ufs = info.obj("ufs")?;
     let quota = ufs.u64("quota").unwrap_or(0);
@@ -325,7 +382,18 @@ mod tests {
 {
     "appid" "440"
     "common" { "name" "Team Fortress 2" "type" "Game" "oslist" "windows, linux,macos" }
-    "config" { "installdir" "Team Fortress 2" }
+    "config"
+    {
+        "installdir" "Team Fortress 2"
+        "launch"
+        {
+            "0" { "executable" "hl2.exe" "arguments" "-game tf -steam" "description" "Team Fortress 2"
+                  "type" "Default" "config" { "oslist" "windows" } }
+            "1" { "executable" "hl2.sh" "arguments" "-game tf" "workingdir" "bin"
+                  "config" { "oslist" "linux" "osarch" "64" "betakey" "beta" "ownsdlc" "999, 998" } }
+            "2" { "description" "no executable: skipped" }
+        }
+    }
     "depots"
     {
         "441" { "name" "TF2 Content" "maxsize" "1000"
@@ -374,6 +442,38 @@ mod tests {
         assert!(tool.os_list.is_empty());
         assert_eq!(app.install_dir, "Team Fortress 2");
         assert_eq!(app.parent, None);
+    }
+
+    #[test]
+    fn parses_launch_entries() {
+        let app = parse(440, TF2).unwrap();
+        assert_eq!(
+            app.launch.len(),
+            2,
+            "an entry without an executable is skipped"
+        );
+        let win = &app.launch[0];
+        assert_eq!(
+            (
+                win.id.as_str(),
+                win.executable.as_str(),
+                win.arguments.as_str(),
+                win.kind.as_str()
+            ),
+            ("0", "hl2.exe", "-game tf -steam", "default")
+        );
+        assert_eq!(win.os_list, vec!["windows"]);
+        assert!(win.working_dir.is_empty() && win.beta_key.is_empty() && win.owns_dlc.is_empty());
+        let linux = &app.launch[1];
+        assert_eq!(linux.working_dir, "bin");
+        assert_eq!(
+            (linux.arch.as_str(), linux.beta_key.as_str()),
+            ("64", "beta")
+        );
+        assert_eq!(linux.owns_dlc, vec![999, 998]);
+        assert!(linux.kind.is_empty());
+        let none = r#""appinfo" { "config" { "installdir" "T" } }"#;
+        assert!(parse(11, none).unwrap().launch.is_empty());
     }
 
     #[test]

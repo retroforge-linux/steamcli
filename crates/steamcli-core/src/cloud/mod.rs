@@ -748,6 +748,7 @@ mod tests {
             depots: Vec::new(),
             branches: Vec::new(),
             cloud: None,
+            launch: Vec::new(),
         };
         assert_eq!(
             pick_os(None, None, &app(&["windows", "linux"])).unwrap(),
