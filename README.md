@@ -3,8 +3,8 @@
 A headless Steam client for Linux: install and update games, and sync Steam
 Cloud saves, from the command line.
 
-> Work in progress. Login, the library listing and installs are done; Cloud
-> sync follows.
+> Work in progress. Login, the library listing, installs and Cloud sync are
+> done; polish and aarch64 builds follow.
 
 ## Usage
 
@@ -21,6 +21,9 @@ steamcli update 440         # or: steamcli update --all
 steamcli verify 440         # check every file, repair what's wrong
 steamcli installed          # what's installed in the library
 steamcli uninstall 440      # asks first; --yes to skip
+steamcli cloud list 440     # Cloud saves, here and in the Cloud, and what a sync would do
+steamcli cloud sync 440     # sync saves both ways: before and after playing
+steamcli cloud sync 440 --prefer remote   # settle files changed on both sides
 ```
 
 `login` serves a page on `http://127.0.0.1:<port>/<random token>/` with a QR
@@ -48,6 +51,42 @@ update downloads only the chunks that changed. A game keeps the OS, branch and
 language it was installed with until you pass `--os`, `--branch` or
 `--language` again. Not supported yet: password-protected branches,
 shared redistributables (`from_app` depots) and install scripts.
+
+`cloud sync` compares each save here and in the Cloud with how both were at
+the last sync: a change on one side goes to the other (deletions too), and a
+file changed on both sides is a conflict. With conflicts, a sync changes
+nothing until `--prefer local` or `--prefer remote` says which side wins;
+`--dry-run` shows the plan. A save is only lost on your say:
+
+- a file missing because its whole folder is gone (a reinstalled game, a
+  new Proton prefix) is restored, not deleted from the Cloud;
+- a deletion sent to the Cloud when none of its files are left here (or the
+  other way round) is a conflict, even for a game's only save; to remove
+  every Cloud save of a game, use Steam;
+- in a conflict, a deletion never wins: the copy that still exists is kept;
+- a file is checked again just before it is overwritten or deleted, and if
+  the game saved meanwhile it becomes a conflict;
+- uploads only count once Steam completes the whole batch;
+- nothing is deleted here when Steam's file list is incomplete;
+- symbolic links, files over 256 MiB, files that several Cloud names lead
+  to, Cloud entries steamcli can't read and downloads that fail (damaged,
+  encrypted) are skipped, with the reason, and the rest of the sync goes on.
+
+Saves go where Steam on Linux puts them:
+
+| In the Cloud | Here |
+|---|---|
+| files the game writes through Steam's API | `<library>/userdata/<account id>/<appid>/remote/` |
+| `%GameInstall%…` | the game's folder in the library (installed games only) |
+| `%LinuxXdgDataHome%…`, `%LinuxXdgConfigHome%…`, `%LinuxHome%…` | your XDG folders and home (Linux version) |
+| `%WinMyDocuments%…`, `%WinAppDataLocal%…`, `%WinSavedGames%…` … | the game's Proton prefix, `<library>/steamapps/compatdata/<appid>/pfx/drive_c/users/steamuser/…` (Windows version; once Proton made it), or the Wine prefix given with `--prefix` |
+
+The game's root overrides apply (a Linux version may keep its Windows-named
+saves under `~/.local/share/<Game>/`), so saves follow you between Linux and
+Windows. Whose locations are used: the installed version, else Linux when
+the game has one; `--os linux|windows` chooses. Saves of the macOS version
+and encrypted Cloud files are not supported. The record of the last sync is
+`<library>/userdata/<account id>/<appid>/.steamcli-cloud.json`.
 
 `logout` only forgets the token locally; to revoke it, use "Deauthorize all
 other devices" in Steam's Steam Guard settings.
@@ -93,11 +132,24 @@ Error `code`s: `usage` (exit 2), `not_logged_in`, `login_rejected`,
 `branch_password`, `no_content_servers`, `app_info_unreadable`,
 `download`, `network`, `auth`, `io`, `credential_store`, `no_home`,
 `invalid_argument`, `confirmation_required` (pass `--yes`; there are no
-prompts with `--json`), `declined`, `update_failed`, `internal` (a crash; exit 101), `error`
-(anything else). Warning `code`s: `apps_unreadable`, `app_info_unavailable`,
-`bad_install_record`, `no_manifest_request_code`, `resume_not_saved`,
-`saved_login_ignored`, `cm_directory_unavailable`, `cm_url_override`,
-`warning` (others).
+prompts with `--json`), `declined`, `update_failed`, `no_cloud`,
+`cloud_conflict` (see below), `cloud` (a Cloud transfer failed),
+`internal` (a crash; exit 101), `error` (anything else). Warning `code`s:
+`apps_unreadable`, `app_info_unavailable`, `bad_install_record`,
+`no_manifest_request_code`, `resume_not_saved`, `saved_login_ignored`,
+`cm_directory_unavailable`, `cm_url_override`, `bad_sync_record`,
+`cloud_quota_unavailable`, `cloud_scan_truncated` (more than 10,000 files
+match the save rules), `warning` (others).
+
+The `result` of `cloud list` and `cloud sync` has `app_id`, `name`, `os`,
+`dry_run`, `quota` (`cloud list`: `files`, `bytes`, `max_files`,
+`max_bytes`) and `files`: each with `name` (in the Cloud), `action`,
+`path` (here), `local` and `remote` (`size`, `time` in Unix seconds) and,
+when skipped (or a conflict made by the rules above), `reason`. `action` is `in_sync`, `download`, `upload`,
+`delete_local`, `delete_remote`, `conflict`, `forget` or `skip`; after a
+sync it says what was done. On `cloud_conflict`, run `cloud sync --dry-run`
+(or `cloud list`) to show the conflicting files with both versions, then
+sync again with `--prefer local` or `--prefer remote`.
 
 To stop a download, send SIGINT: the `stopping` event follows, then an
 `error` with code `stopped` once the chunks in flight are written. Running
@@ -137,6 +189,7 @@ CI (`.github/workflows/ci.yml`) runs the same `make` targets.
 | `crates/proto` | Steam protobuf messages (built without `protoc`) |
 | `crates/fakecm` | Fake Steam CM server for tests |
 | `crates/fakecdn` | Fake Steam content server for tests |
+| `crates/fakecloud` | Fake Steam Cloud (CM methods + file storage) for tests |
 
 ## Credits
 

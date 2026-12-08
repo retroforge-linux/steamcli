@@ -177,6 +177,9 @@ fn core_code(e: &Core) -> &'static str {
         Core::NoContentServers => "no_content_servers",
         Core::Busy(_) => "busy",
         Core::Stopped => "stopped",
+        Core::NoCloud(_) => "no_cloud",
+        Core::CloudConflict(_) => "cloud_conflict",
+        Core::Cloud(_) => "cloud",
     }
 }
 

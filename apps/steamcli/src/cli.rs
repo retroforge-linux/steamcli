@@ -45,6 +45,48 @@ pub enum Command {
     Uninstall(UninstallArgs),
     /// List the games installed in the library.
     Installed,
+    /// Steam Cloud saves: see them, and sync them both ways.
+    #[command(subcommand)]
+    Cloud(CloudCommand),
+}
+
+#[derive(Debug, Subcommand)]
+pub enum CloudCommand {
+    /// A game's files in Steam Cloud and here, and what a sync would do.
+    List(CloudArgs),
+    /// Sync a game's saves both ways: run it before and after playing.
+    Sync(SyncArgs),
+}
+
+#[derive(Debug, Args)]
+pub struct CloudArgs {
+    pub app_id: u32,
+    /// Whose save locations: linux, or windows (Proton). Default: the
+    /// installed version, else Linux when the game has one.
+    #[arg(long, value_parser = ["linux", "windows"])]
+    pub os: Option<String>,
+    /// A Wine or Proton prefix holding a Windows game's saves. Default:
+    /// the game's Proton prefix in the library (steamapps/compatdata).
+    #[arg(long)]
+    pub prefix: Option<std::path::PathBuf>,
+}
+
+#[derive(Debug, Args)]
+pub struct SyncArgs {
+    #[command(flatten)]
+    pub target: CloudArgs,
+    /// Which side wins files changed both here and in the Cloud.
+    #[arg(long, value_enum)]
+    pub prefer: Option<Side>,
+    /// Only show what would change.
+    #[arg(long)]
+    pub dry_run: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
+pub enum Side {
+    Local,
+    Remote,
 }
 
 #[derive(Debug, Args)]

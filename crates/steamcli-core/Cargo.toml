@@ -16,6 +16,7 @@ depot.workspace = true
 reqwest.workspace = true
 sha1.workspace = true
 flate2.workspace = true
+zip = { version = "9", default-features = false, features = ["deflate"] }
 futures-util.workspace = true
 tokio = { workspace = true, features = ["net"] }
 axum.workspace = true
@@ -31,6 +32,7 @@ tracing.workspace = true
 [dev-dependencies]
 fakecdn.workspace = true
 fakecm.workspace = true
+fakecloud.workspace = true
 tempfile.workspace = true
 rustls.workspace = true
 base64.workspace = true

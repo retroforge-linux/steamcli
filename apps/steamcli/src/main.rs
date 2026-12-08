@@ -41,6 +41,7 @@ async fn main() {
             .and_then(|l| commands::install::uninstall(args, l, out)),
         Command::Installed => commands::install::open_library(cli.library.clone())
             .and_then(|l| commands::install::installed(l, out)),
+        Command::Cloud(cmd) => with_library(&cli, |l| commands::cloud::run(cmd, l, out)).await,
     };
     let code = match result {
         Ok(()) => 0,
@@ -70,7 +71,8 @@ fn report(e: &anyhow::Error, json: bool) -> i32 {
             exit,
         });
     } else {
-        eprintln!("error: {e:#}");
+        // Messages may carry names from Steam or other computers.
+        eprintln!("error: {}", format::clean(&format!("{e:#}")));
     }
     exit
 }
@@ -133,6 +135,8 @@ fn command_name(command: &Command) -> &'static str {
         Command::Verify(_) => "verify",
         Command::Uninstall(_) => "uninstall",
         Command::Installed => "installed",
+        Command::Cloud(cli::CloudCommand::List(_)) => "cloud list",
+        Command::Cloud(cli::CloudCommand::Sync(_)) => "cloud sync",
     }
 }
 

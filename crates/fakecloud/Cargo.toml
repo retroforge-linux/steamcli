@@ -1,0 +1,16 @@
+[package]
+name = "fakecloud"
+description = "In-process fake Steam Cloud for tests (Cloud service methods on a fake CM, file storage over plain http)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+fakecm.workspace = true
+proto.workspace = true
+axum.workspace = true
+tokio = { workspace = true, features = ["net"] }
+sha1.workspace = true
+zip = { version = "9", default-features = false, features = ["deflate"] }

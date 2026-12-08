@@ -22,6 +22,7 @@ tracing-subscriber.workspace = true
 
 [dev-dependencies]
 fakecm.workspace = true
+fakecloud.workspace = true
 fakecdn.workspace = true
 net.workspace = true
 proto.workspace = true

@@ -1,6 +1,7 @@
 //! steamcli's Steam logic: session, login, saved credentials, the account's
 //! library and installs (later: Cloud saves).
 
+pub mod cloud;
 pub mod credentials;
 pub mod install;
 pub mod library;
@@ -63,6 +64,15 @@ pub enum Error {
     Busy(u32),
     #[error("download stopped; run the same command again to continue where it left off")]
     Stopped,
+    #[error("app {0} doesn't keep anything in Steam Cloud")]
+    NoCloud(u32),
+    #[error(
+        "{0} Cloud file(s) changed both here and in the Cloud since the last sync; \
+         keep one side with --prefer local or --prefer remote (`steamcli cloud list` shows them)"
+    )]
+    CloudConflict(usize),
+    #[error("Steam Cloud: {0}")]
+    Cloud(String),
 }
 
 pub type Result<T> = std::result::Result<T, Error>;

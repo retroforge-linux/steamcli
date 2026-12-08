@@ -819,6 +819,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "fakecloud"
+version = "0.1.0"
+dependencies = [
+ "axum",
+ "fakecm",
+ "proto",
+ "sha1 0.10.7",
+ "tokio",
+ "zip",
+]
+
+[[package]]
 name = "fakecm"
 version = "0.1.0"
 dependencies = [
@@ -2578,6 +2590,7 @@ dependencies = [
  "clap",
  "depot",
  "fakecdn",
+ "fakecloud",
  "fakecm",
  "flate2",
  "net",
@@ -2606,6 +2619,7 @@ dependencies = [
  "base64 0.22.1",
  "depot",
  "fakecdn",
+ "fakecloud",
  "fakecm",
  "flate2",
  "futures-util",
@@ -2627,6 +2641,7 @@ dependencies = [
  "tracing",
  "vdf",
  "zbus-secret-service-keyring-store",
+ "zip",
 ]
 
 [[package]]

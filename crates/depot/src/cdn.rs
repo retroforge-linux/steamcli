@@ -187,13 +187,14 @@ impl Cdn {
 }
 
 /// reqwest is built without a bundled crypto provider (see the workspace
-/// Cargo.toml), so make ring the process default before building a client.
+/// Cargo.toml), so make ring the process default before building a client
+/// (any HTTPS client: Steam Cloud's too).
 #[expect(
     deprecated,
     reason = "ring lacks post-quantum key exchange; aws-lc-rs would need a C/cmake \
               build for the static musl cross-builds, and Steam doesn't require PQ"
 )]
-fn ensure_crypto_provider() {
+pub fn ensure_crypto_provider() {
     // An error only means a provider is already installed, which is fine.
     let _ = rustls::crypto::ring::default_provider().install_default();
 }

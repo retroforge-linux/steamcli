@@ -14,6 +14,7 @@ license = "MIT"
 proto = { path = "crates/proto" }
 net = { path = "crates/net" }
 fakecm = { path = "crates/fakecm" }
+fakecloud = { path = "crates/fakecloud" }
 fakecdn = { path = "crates/fakecdn" }
 auth = { path = "crates/auth" }
 vdf = { path = "crates/vdf" }

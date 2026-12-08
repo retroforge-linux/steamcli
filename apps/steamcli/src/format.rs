@@ -27,6 +27,12 @@ pub fn date(unix: u64) -> String {
     format!("{y:04}-{m:02}-{d:02}")
 }
 
+/// Unix time → `YYYY-MM-DD HH:MM UTC`.
+pub fn time(unix: u64) -> String {
+    let minutes = unix % SECONDS_PER_DAY / 60;
+    format!("{} {:02}:{:02} UTC", date(unix), minutes / 60, minutes % 60)
+}
+
 /// Days since 1970-01-01 → (year, month, day); Howard Hinnant's algorithm.
 fn civil_from_days(days: i64) -> (i64, u32, u32) {
     let z = days + 719_468;
@@ -41,9 +47,48 @@ fn civil_from_days(days: i64) -> (i64, u32, u32) {
     (year, month, day)
 }
 
+/// Text from Steam or other computers (names, messages), made safe for
+/// the terminal: no control characters, which could move the cursor or
+/// recolour it, and no bidirectional overrides, which could make a name
+/// read as something else.
+pub fn clean(text: &str) -> String {
+    text.chars()
+        .filter(|c| !c.is_control() && !is_bidi_control(*c))
+        .collect()
+}
+
+/// Invisible formatting: bidirectional controls, zero-width characters,
+/// line separators, tags.
+fn is_bidi_control(c: char) -> bool {
+    matches!(
+        c,
+        '\u{061c}'
+            | '\u{200b}'..='\u{200f}'
+            | '\u{2028}'..='\u{202e}'
+            | '\u{2060}'..='\u{2069}'
+            | '\u{feff}'
+            | '\u{e0000}'..='\u{e007f}'
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn times() {
+        assert_eq!(time(1_700_000_000), "2023-11-14 22:13 UTC");
+        assert_eq!(time(0), "1970-01-01 00:00 UTC");
+    }
+
+    #[test]
+    fn cleans_terminal_text() {
+        assert_eq!(clean("a\u{1b}[31mb\nc"), "a[31mbc");
+        assert_eq!(clean("save\u{202e}vas.exe"), "savevas.exe");
+        assert_eq!(clean("\u{2066}x\u{2069}\u{200f}"), "x");
+        assert_eq!(clean("a\u{200b}\u{feff}\u{2028}\u{e0041}\u{061c}b"), "ab");
+        assert_eq!(clean("Café 東京"), "Café 東京");
+    }
 
     #[test]
     fn sizes() {

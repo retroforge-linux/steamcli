@@ -7,6 +7,9 @@
 //! - 504 Linux: not included in the account's license
 //! - branches: public (build 1), beta (build 2), secret (password), staging
 //!   (build 4, same files as public)
+//! - Steam Cloud: `*.sav` in `saves/` of the game folder; everything under
+//!   `WinMyDocuments/Tiny Game/`, which the Linux version keeps in
+//!   `$XDG_DATA_HOME/TinyGame/Tiny Game/`
 
 use fakecdn::FakeCdn;
 use fakecm::{FakeCm, Reply};
@@ -29,6 +32,15 @@ pub const TINY_GAME: &str = r#""oslist" "windows,linux" }
         "branches" { "public" { "buildid" "1" } "beta" { "buildid" "2" }
                      "secret" { "buildid" "3" "pwdrequired" "1" }
                      "staging" { "buildid" "4" } }
+    }
+    "ufs" { "quota" "100000" "maxnumfiles" "10"
+        "savefiles" {
+            "0" { "root" "gameinstall" "path" "saves" "pattern" "*.sav" }
+            "1" { "root" "WinMyDocuments" "path" "Tiny Game/" "pattern" "*" "recursive" "1" }
+        }
+        "rootoverrides" {
+            "0" { "root" "WinMyDocuments" "os" "Linux" "oscompare" "=" "useinstead" "LinuxXdgDataHome" "addpath" "TinyGame/" }
+        }
     }
     "extended" { "x" "y""#;
 
