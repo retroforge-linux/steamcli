@@ -749,6 +749,8 @@ mod tests {
             branches: Vec::new(),
             cloud: None,
             launch: Vec::new(),
+            deck_runtime: String::new(),
+            tool_mappings: Vec::new(),
         };
         assert_eq!(
             pick_os(None, None, &app(&["windows", "linux"])).unwrap(),

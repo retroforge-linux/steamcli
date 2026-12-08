@@ -144,6 +144,12 @@ fn details(app: &AppInfo) -> String {
             );
         }
     }
+    if !app.deck_runtime.is_empty() {
+        let _ = writeln!(s, "Deck runs it: {}", clean(&app.deck_runtime));
+    }
+    if !app.tool_mappings.is_empty() {
+        let _ = writeln!(s, "Tool mappings: {} game(s)", app.tool_mappings.len());
+    }
     if !app.launch.is_empty() {
         let _ = writeln!(s, "Launch:");
         for e in &app.launch {

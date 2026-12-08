@@ -22,6 +22,24 @@ pub struct AppInfo {
     pub cloud: Option<CloudConfig>,
     /// `config/launch`: how Steam starts the app, in Steam's order.
     pub launch: Vec<LaunchEntry>,
+    /// `common/steam_deck_compatibility/configuration/recommended_runtime`: what Valve's Deck test
+    /// runs the game with ("native", or a Proton such as "proton-10.0-3RC"); empty when it names none.
+    pub deck_runtime: String,
+    /// `extended/app_mappings`: on Valve's compatibility tool lists (apps 891390 and 3043620), the
+    /// games Valve itself maps to a tool. Empty for every other app.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub tool_mappings: Vec<ToolMapping>,
+}
+
+/// One entry of a tool list's `extended/app_mappings`: Valve runs `app_id` with `tool` on `platform`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct ToolMapping {
+    pub app_id: u32,
+    pub tool: String,
+    /// Lower case; `linux` when the entry names none.
+    pub platform: String,
+    /// The entry's `priority`, 0 when it names none.
+    pub priority: u32,
 }
 
 /// One entry of `config/launch`: what Steam runs, and when it offers it.
@@ -143,6 +161,12 @@ pub fn parse(app_id: u32, text: &str) -> Option<AppInfo> {
         branches: parse_branches(info),
         cloud: parse_cloud(info),
         launch: parse_launch(info),
+        deck_runtime: common
+            .path(&["steam_deck_compatibility", "configuration"])
+            .and_then(|c| c.str("recommended_runtime"))
+            .unwrap_or_default()
+            .to_string(),
+        tool_mappings: parse_tool_mappings(info),
     })
 }
 
@@ -272,6 +296,26 @@ fn parse_branches(info: &vdf::Obj) -> Vec<Branch> {
         .collect();
     out.sort_by_key(|b| (b.name != "public", std::cmp::Reverse(b.updated)));
     out
+}
+
+fn parse_tool_mappings(info: &vdf::Obj) -> Vec<ToolMapping> {
+    let Some(mappings) = info.path(&["extended", "app_mappings"]) else {
+        return Vec::new();
+    };
+    mappings
+        .iter()
+        .filter_map(|(key, v)| {
+            let o = v.as_obj()?;
+            let app_id = o.u64("appid").or_else(|| key.parse().ok())? as u32;
+            let tool = o.str("tool").unwrap_or_default().to_string();
+            (!tool.is_empty()).then(|| ToolMapping {
+                app_id,
+                tool,
+                platform: o.str("platform").unwrap_or("linux").to_lowercase(),
+                priority: o.u64("priority").unwrap_or(0) as u32,
+            })
+        })
+        .collect()
 }
 
 fn parse_launch(info: &vdf::Obj) -> Vec<LaunchEntry> {
@@ -474,6 +518,47 @@ mod tests {
         assert!(linux.kind.is_empty());
         let none = r#""appinfo" { "config" { "installdir" "T" } }"#;
         assert!(parse(11, none).unwrap().launch.is_empty());
+    }
+
+    #[test]
+    fn parses_deck_runtime_and_tool_mappings() {
+        let game = r#""appinfo" { "common" { "name" "G" "type" "Game"
+            "steam_deck_compatibility" { "category" "3"
+                "configuration" { "recommended_runtime" "proton-10.0-3RC" } } } }"#;
+        let g = parse(70, game).unwrap();
+        assert_eq!(g.deck_runtime, "proton-10.0-3RC");
+        assert!(g.tool_mappings.is_empty());
+        assert!(parse(440, TF2).unwrap().deck_runtime.is_empty());
+        let list = r#""appinfo" { "appid" "891390" "extended" { "app_mappings" {
+            "0" { "appid" "367520" "tool" "proton-stable" "platform" "linux" "priority" "100" }
+            "1" { "appid" "620" "tool" "" }
+            "2" { "appid" "730" "tool" "proton_experimental" }
+            "x" { "tool" "no-id" } } } }"#;
+        let l = parse(891390, list).unwrap();
+        assert_eq!(
+            l.tool_mappings,
+            vec![
+                ToolMapping {
+                    app_id: 367520,
+                    tool: "proton-stable".into(),
+                    platform: "linux".into(),
+                    priority: 100
+                },
+                ToolMapping {
+                    app_id: 730,
+                    tool: "proton_experimental".into(),
+                    platform: "linux".into(),
+                    priority: 0
+                },
+            ],
+            "an entry without a tool or an app id is skipped; no platform means linux"
+        );
+        let json = serde_json::to_value(&g).unwrap();
+        assert!(
+            json.get("tool_mappings").is_none(),
+            "left out of --json when empty"
+        );
+        assert_eq!(json["deck_runtime"], "proton-10.0-3RC");
     }
 
     #[test]
