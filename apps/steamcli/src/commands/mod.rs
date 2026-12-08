@@ -1,0 +1,46 @@
+//! The subcommands, plus what they share: the token store and output.
+
+pub mod account;
+pub mod login;
+
+use anyhow::Context;
+use serde::Serialize;
+use std::sync::Arc;
+use steamcli_core::credentials::{self, StoreKind, TokenStore};
+
+/// Where results go: human text or one JSON document on stdout.
+#[derive(Debug, Clone, Copy)]
+pub struct Output {
+    pub json: bool,
+}
+
+impl Output {
+    /// Print a result: `json` as JSON, or `human` as text.
+    pub fn result(&self, json: &impl Serialize, human: &str) -> anyhow::Result<()> {
+        if self.json {
+            println!("{}", serde_json::to_string_pretty(json)?);
+        } else {
+            println!("{human}");
+        }
+        Ok(())
+    }
+}
+
+/// Run blocking work (keyring and file access) off the async runtime.
+pub async fn blocking<T: Send + 'static>(
+    f: impl FnOnce() -> anyhow::Result<T> + Send + 'static,
+) -> anyhow::Result<T> {
+    tokio::task::spawn_blocking(f)
+        .await
+        .context("background task failed")?
+}
+
+/// The configured credential store (`STEAMCLI_TOKEN_STORE`, default auto).
+pub async fn token_store() -> anyhow::Result<Arc<dyn TokenStore>> {
+    blocking(|| {
+        let kind = StoreKind::from_env()?;
+        let dir = steamcli_core::paths::config_dir()?;
+        Ok(credentials::open(kind, &dir)?)
+    })
+    .await
+}

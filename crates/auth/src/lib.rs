@@ -22,6 +22,8 @@ pub enum Error {
     Crypto(String),
     #[error("Steam sent an invalid public key")]
     BadKey,
+    #[error("Steam sent a login token without an account id")]
+    BadToken,
 }
 
 pub type Result<T> = std::result::Result<T, Error>;
@@ -286,7 +288,7 @@ impl PendingAuth {
         let steam_id = if self.steam_id != 0 {
             self.steam_id
         } else {
-            steam_id_from_jwt(r.refresh_token()).unwrap_or(0)
+            steam_id_from_jwt(r.refresh_token()).ok_or(Error::BadToken)?
         };
         Ok(Some(Tokens {
             account_name: r.account_name().to_string(),

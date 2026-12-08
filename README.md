@@ -3,8 +3,33 @@
 A headless Steam client for Linux: install and update games, and sync Steam
 Cloud saves, from the command line.
 
-> Work in progress. Phase 0 (build tooling) is done; login, library,
-> installs and Cloud sync follow.
+> Work in progress. Login is done; library, installs and Cloud sync follow.
+
+## Usage
+
+```sh
+steamcli login              # prints a local URL and a QR code
+steamcli login --terminal   # account, password and Steam Guard code in the terminal
+steamcli whoami             # checks the saved login with Steam
+steamcli logout             # forgets the saved login on this computer
+```
+
+`login` serves a page on `http://127.0.0.1:<port>/<random token>/` with a QR
+code (scan it in the Steam mobile app) and a password form that walks through
+Steam Guard. The page is only reachable from this computer; on a remote
+machine use the terminal QR code, `--terminal`, or `ssh -L`. Global flags:
+`--json` (results as JSON on stdout) and `-v`/`-vv` (logging).
+
+The login is kept as a Steam refresh token, never the password:
+
+| Variable | Meaning |
+|---|---|
+| `STEAMCLI_TOKEN_STORE` | `auto` (default: desktop keyring, else file), `keyring` or `file` |
+| `STEAMCLI_CONFIG_DIR` | where `credentials.json` (mode 0600) goes; default `$XDG_CONFIG_HOME/steamcli` |
+| `STEAMCLI_PROXY` | `http://host:port` proxy for the Steam connection |
+
+`logout` only forgets the token locally; to revoke it, use "Deauthorize all
+other devices" in Steam's Steam Guard settings.
 
 ## Building
 
@@ -36,6 +61,7 @@ CI (`.github/workflows/ci.yml`) runs the same `make` targets.
 | `crates/depot` | Content download: CDN, manifests, chunks, resume |
 | `crates/vdf` | Valve KeyValues (VDF/ACF) parser |
 | `crates/proto` | Steam protobuf messages (built without `protoc`) |
+| `crates/fakecm` | Fake Steam CM server for tests |
 
 ## Credits
 

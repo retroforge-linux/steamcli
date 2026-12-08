@@ -13,6 +13,9 @@ license = "MIT"
 # Internal crates (from SteamInRust, MIT; see NOTICE). Add others as they get used.
 proto = { path = "crates/proto" }
 net = { path = "crates/net" }
+fakecm = { path = "crates/fakecm" }
+auth = { path = "crates/auth" }
+steamcli-core = { path = "crates/steamcli-core" }
 
 # Protocol
 prost = "0.14"
@@ -34,8 +37,17 @@ base64 = "0.22"
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "sync"] }
 reqwest = { version = "0.13", default-features = false, features = ["json", "rustls-no-provider", "query", "form", "http2"] }
 
+# Login: local web page, QR codes, OS keyring (pure-Rust D-Bus, no libdbus)
+axum = { version = "0.8", default-features = false, features = ["tokio", "http1", "json"] }
+qrcode = { version = "0.14", default-features = false, features = ["svg"] }
+keyring-core = "1"
+zbus-secret-service-keyring-store = { version = "1", features = ["rt-tokio-crypto-rust"] }
+rpassword = "7"
+
 # Common
 serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tempfile = "3"
 thiserror = "2"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }

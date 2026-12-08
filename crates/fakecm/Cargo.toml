@@ -1,0 +1,17 @@
+[package]
+name = "fakecm"
+description = "In-process fake Steam CM server for tests (plain ws://, scripted replies)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+net.workspace = true
+proto.workspace = true
+prost.workspace = true
+tokio = { workspace = true, features = ["net"] }
+tokio-tungstenite.workspace = true
+futures-util.workspace = true
+flate2.workspace = true

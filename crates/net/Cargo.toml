@@ -19,3 +19,7 @@ reqwest.workspace = true
 serde.workspace = true
 thiserror.workspace = true
 tracing.workspace = true
+
+[dev-dependencies]
+fakecm.workspace = true
+tokio = { workspace = true, features = ["net", "io-util"] }

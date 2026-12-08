@@ -5,7 +5,7 @@ use futures_util::{SinkExt, StreamExt};
 use prost::Message;
 use proto::{CMsgProtoBufHeader, NO_JOB};
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicI32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tokio::sync::mpsc;
@@ -20,11 +20,20 @@ pub struct Connection {
 
 struct Inner {
     endpoint: String,
-    out: mpsc::UnboundedSender<Vec<u8>>,
+    out: mpsc::UnboundedSender<Outgoing>,
     jobs: Mutex<HashMap<u64, mpsc::UnboundedSender<Packet>>>,
     next_job: AtomicU64,
     steam_id: AtomicU64,
     session_id: AtomicI32,
+    /// Set once the socket is gone; later sends fail at once.
+    closed: AtomicBool,
+}
+
+/// What the writer task sends: a frame, or a marker answered once all
+/// earlier frames are written.
+enum Outgoing {
+    Frame(Vec<u8>),
+    Flush(tokio::sync::oneshot::Sender<()>),
 }
 
 /// Incoming messages that are not replies to a request (friend updates, etc).
@@ -44,9 +53,26 @@ impl Connection {
             }
             None => tokio_tungstenite::connect_async(url.as_str()).await?,
         };
+        Ok(Self::start(ws, endpoint))
+    }
+
+    /// Open a WebSocket to a full URL (`wss://…` or `ws://…`), ignoring
+    /// `STEAMCLI_PROXY`. For tests and custom CM endpoints.
+    pub async fn connect_url(url: &str) -> Result<(Connection, Events)> {
+        crate::directory::ensure_crypto_provider();
+        tracing::info!("connecting to {url}");
+        let (ws, _) = tokio_tungstenite::connect_async(url).await?;
+        Ok(Self::start(ws, url))
+    }
+
+    /// Spawn the reader and writer tasks for an open socket.
+    fn start<S>(ws: tokio_tungstenite::WebSocketStream<S>, endpoint: &str) -> (Connection, Events)
+    where
+        S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static,
+    {
         let (mut sink, mut stream) = ws.split();
 
-        let (out_tx, mut out_rx) = mpsc::unbounded_channel::<Vec<u8>>();
+        let (out_tx, mut out_rx) = mpsc::unbounded_channel::<Outgoing>();
         let (event_tx, event_rx) = mpsc::unbounded_channel();
 
         let inner = Arc::new(Inner {
@@ -56,11 +82,20 @@ impl Connection {
             next_job: AtomicU64::new(1),
             steam_id: AtomicU64::new(0),
             session_id: AtomicI32::new(0),
+            closed: AtomicBool::new(false),
         });
 
         // Writer: forward queued frames to the socket.
         tokio::spawn(async move {
-            while let Some(frame) = out_rx.recv().await {
+            while let Some(out) = out_rx.recv().await {
+                let frame = match out {
+                    Outgoing::Frame(frame) => frame,
+                    // Everything queued before this has been written.
+                    Outgoing::Flush(done) => {
+                        let _ = done.send(());
+                        continue;
+                    }
+                };
                 if let Err(e) = sink.send(WsMessage::Binary(frame.into())).await {
                     tracing::warn!("send failed: {e}");
                     break;
@@ -96,12 +131,15 @@ impl Connection {
                 }
             }
             // Dropping senders wakes every pending request with Disconnected.
+            // Mark closed before clearing, so a request that registers its
+            // job after the clear still fails at its send.
             if let Some(inner) = reader.upgrade() {
+                inner.closed.store(true, Ordering::SeqCst);
                 inner.jobs.lock().unwrap().clear();
             }
         });
 
-        Ok((Connection { inner }, event_rx))
+        (Connection { inner }, event_rx)
     }
 
     /// A connection that is already gone: every send fails at once with
@@ -116,6 +154,7 @@ impl Connection {
                 next_job: AtomicU64::new(1),
                 steam_id: AtomicU64::new(0),
                 session_id: AtomicI32::new(0),
+                closed: AtomicBool::new(true),
             }),
         }
     }
@@ -155,11 +194,17 @@ impl Connection {
 
     /// Send a message in Steam's older, non-protobuf format.
     pub fn send_plain(&self, emsg: u32, body: &[u8]) -> Result<()> {
+        self.check_open()?;
         tracing::debug!("-> {}", emsg::name(emsg));
         let session = self.inner.session_id.load(Ordering::Relaxed);
         self.inner
             .out
-            .send(Packet::encode_plain(emsg, self.steam_id(), session, body))
+            .send(Outgoing::Frame(Packet::encode_plain(
+                emsg,
+                self.steam_id(),
+                session,
+                body,
+            )))
             .map_err(|_| Error::Disconnected)
     }
 
@@ -173,11 +218,32 @@ impl Connection {
         let base = self.header();
         header.steamid = header.steamid.or(base.steamid);
         header.client_sessionid = header.client_sessionid.or(base.client_sessionid);
+        self.check_open()?;
         tracing::debug!("-> {}", emsg::name(emsg));
         self.inner
             .out
-            .send(Packet::encode(emsg, &header, body))
+            .send(Outgoing::Frame(Packet::encode(emsg, &header, body)))
             .map_err(|_| Error::Disconnected)
+    }
+
+    /// Wait until every message sent so far has been written to the socket
+    /// (before exiting right after a send, e.g. `ClientLogOff`).
+    pub async fn flush(&self) -> Result<()> {
+        self.check_open()?;
+        let (done, written) = tokio::sync::oneshot::channel();
+        self.inner
+            .out
+            .send(Outgoing::Flush(done))
+            .map_err(|_| Error::Disconnected)?;
+        written.await.map_err(|_| Error::Disconnected)
+    }
+
+    fn check_open(&self) -> Result<()> {
+        if self.inner.closed.load(Ordering::SeqCst) {
+            Err(Error::Disconnected)
+        } else {
+            Ok(())
+        }
     }
 
     fn start_job(&self) -> (u64, mpsc::UnboundedReceiver<Packet>, JobGuard) {
@@ -295,10 +361,13 @@ impl Connection {
 /// `STEAMCLI_PROXY` (`http://host:port`). Opt-in, so a system-wide
 /// `HTTPS_PROXY` doesn't change how the app reaches Steam.
 fn proxy() -> Option<String> {
-    let raw = std::env::var("STEAMCLI_PROXY")
-        .ok()
-        .filter(|v| !v.trim().is_empty())?;
-    let rest = raw.trim().strip_prefix("http://").unwrap_or(raw.trim());
+    parse_proxy(&std::env::var("STEAMCLI_PROXY").ok()?)
+}
+
+/// `http://host:port[/…]` or `host:port` → `host:port`. SOCKS isn't supported.
+fn parse_proxy(raw: &str) -> Option<String> {
+    let raw = raw.trim();
+    let rest = raw.strip_prefix("http://").unwrap_or(raw);
     let host = rest.split('/').next().unwrap_or(rest);
     (!host.is_empty() && !rest.starts_with("socks")).then(|| host.to_string())
 }
@@ -377,6 +446,65 @@ fn decode_ws_frame(data: &[u8]) -> Result<Vec<Packet>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn parses_proxy_setting() {
+        assert_eq!(parse_proxy("http://proxy:3128"), Some("proxy:3128".into()));
+        assert_eq!(parse_proxy(" proxy:3128/ "), Some("proxy:3128".into()));
+        assert_eq!(parse_proxy("http://p:8080/path"), Some("p:8080".into()));
+        assert_eq!(parse_proxy("socks5://p:1080"), None);
+        assert_eq!(parse_proxy("   "), None);
+    }
+
+    /// A fake HTTP proxy that answers one CONNECT with `status_line`.
+    async fn fake_proxy(status_line: &'static str) -> (String, tokio::task::JoinHandle<String>) {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap().to_string();
+        let task = tokio::spawn(async move {
+            let (mut tcp, _) = listener.accept().await.unwrap();
+            let mut buf = vec![0u8; 1024];
+            let n = tcp.read(&mut buf).await.unwrap();
+            tcp.write_all(status_line.as_bytes()).await.unwrap();
+            String::from_utf8_lossy(&buf[..n]).into_owned()
+        });
+        (addr, task)
+    }
+
+    #[tokio::test]
+    async fn tunnel_sends_connect_and_accepts_200() {
+        let (addr, task) = fake_proxy("HTTP/1.1 200 Connection established\r\n\r\n").await;
+        assert!(tunnel(&addr, "cm.example:443").await.is_ok());
+        let request = task.await.unwrap();
+        assert!(
+            request.starts_with("CONNECT cm.example:443 HTTP/1.1\r\n"),
+            "{request}"
+        );
+    }
+
+    #[tokio::test]
+    async fn tunnel_rejects_refusal_and_early_close() {
+        let (addr, _task) = fake_proxy("HTTP/1.1 403 Forbidden\r\n\r\n").await;
+        let err = tunnel(&addr, "cm.example:443").await.unwrap_err();
+        assert!(err.to_string().contains("403"), "{err}");
+
+        let (addr, _task) = fake_proxy("HTTP/1.1 200").await;
+        assert!(tunnel(&addr, "cm.example:443").await.is_err());
+    }
+
+    #[test]
+    fn closed_connection_refuses_to_send() {
+        let c = Connection::closed();
+        assert!(!c.is_logged_on());
+        assert!(matches!(
+            c.send(
+                emsg::CLIENT_HEARTBEAT,
+                &proto::CMsgClientHeartBeat::default()
+            ),
+            Err(Error::Disconnected)
+        ));
+        assert!(matches!(c.send_plain(1, &[]), Err(Error::Disconnected)));
+    }
 
     #[test]
     fn rejects_oversized_ws_frame_before_decode() {

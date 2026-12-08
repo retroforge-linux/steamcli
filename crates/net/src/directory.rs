@@ -28,31 +28,35 @@ struct Server {
     kind: String,
 }
 
-/// WebSocket CM endpoints (`host:port`), best first.
+/// WebSocket CM endpoints (`host:port`), best first. Falls back to a few
+/// well-known servers when the directory can't be reached.
 pub async fn websocket_servers() -> Result<Vec<String>> {
-    let fetched: Result<Vec<String>> = async {
-        // Without a timeout a dead network can hang here for a long time.
-        ensure_crypto_provider();
-        let http = reqwest::Client::builder()
-            .timeout(std::time::Duration::from_secs(8))
-            .build()?;
-        let env: Envelope = http
-            .get(DIRECTORY)
-            .send()
-            .await?
-            .error_for_status()?
-            .json()
-            .await?;
-        Ok(env
-            .response
-            .serverlist
-            .into_iter()
-            .filter(|s| s.kind == "websockets")
-            .map(|s| s.endpoint)
-            .collect())
-    }
-    .await;
+    pick(fetch(DIRECTORY).await)
+}
 
+async fn fetch(url: &str) -> Result<Vec<String>> {
+    // Without a timeout a dead network can hang here for a long time.
+    ensure_crypto_provider();
+    let http = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(8))
+        .build()?;
+    let env: Envelope = http
+        .get(url)
+        .send()
+        .await?
+        .error_for_status()?
+        .json()
+        .await?;
+    Ok(env
+        .response
+        .serverlist
+        .into_iter()
+        .filter(|s| s.kind == "websockets")
+        .map(|s| s.endpoint)
+        .collect())
+}
+
+fn pick(fetched: Result<Vec<String>>) -> Result<Vec<String>> {
     match fetched {
         Ok(list) if !list.is_empty() => Ok(list),
         Ok(_) => fallback(),
@@ -81,4 +85,55 @@ fn fallback() -> Result<Vec<String>> {
 pub(crate) fn ensure_crypto_provider() {
     // An error only means a provider is already installed, which is fine.
     let _ = rustls::crypto::ring::default_provider().install_default();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    /// Serve one canned HTTP response on 127.0.0.1 and return its URL.
+    async fn serve_once(status: &str, body: &'static str) -> String {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/dir", listener.local_addr().unwrap());
+        let status = status.to_string();
+        tokio::spawn(async move {
+            let (mut tcp, _) = listener.accept().await.unwrap();
+            let mut buf = [0u8; 4096];
+            let _ = tcp.read(&mut buf).await;
+            let resp = format!(
+                "HTTP/1.1 {status}\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            tcp.write_all(resp.as_bytes()).await.unwrap();
+        });
+        url
+    }
+
+    #[tokio::test]
+    async fn keeps_only_websocket_servers_in_order() {
+        let url = serve_once(
+            "200 OK",
+            r#"{"response":{"serverlist":[
+                {"endpoint":"a:443","type":"websockets"},
+                {"endpoint":"b:27017","type":"netfilter"},
+                {"endpoint":"c:443","type":"websockets"}]}}"#,
+        )
+        .await;
+        assert_eq!(fetch(&url).await.unwrap(), vec!["a:443", "c:443"]);
+    }
+
+    #[tokio::test]
+    async fn http_error_is_reported() {
+        let url = serve_once("503 Service Unavailable", "{}").await;
+        assert!(fetch(&url).await.is_err());
+    }
+
+    #[test]
+    fn falls_back_when_directory_is_empty_or_down() {
+        let fallback: Vec<String> = FALLBACK.iter().map(|s| s.to_string()).collect();
+        assert_eq!(pick(Ok(vec![])).unwrap(), fallback);
+        assert_eq!(pick(Err(Error::Timeout)).unwrap(), fallback);
+        assert_eq!(pick(Ok(vec!["x:1".into()])).unwrap(), vec!["x:1"]);
+    }
 }

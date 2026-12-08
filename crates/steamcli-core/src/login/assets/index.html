@@ -1,0 +1,56 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<title>steamcli login</title>
+<link rel="stylesheet" href="app.css">
+<script src="app.js" defer></script>
+</head>
+<body>
+<main>
+  <h1>Sign in to Steam for steamcli</h1>
+  <p class="note">This page is served by steamcli on your own computer. Your password goes
+    straight to Steam, encrypted with Steam's key; steamcli only keeps the login token.</p>
+
+  <p id="message" role="status" aria-live="polite"></p>
+  <p id="error" class="error" role="alert" hidden></p>
+
+  <div id="login" class="columns">
+    <section id="qr-section" aria-labelledby="qr-title">
+      <h2 id="qr-title">Scan with the Steam app</h2>
+      <img id="qr" alt="QR code for signing in with the Steam mobile app" width="256" height="256" hidden>
+      <p id="qr-missing" class="note" hidden>No QR code right now; use your password.</p>
+      <p class="note">In the Steam app, tap the shield icon, then the camera button.</p>
+    </section>
+
+    <section aria-labelledby="pw-title">
+      <h2 id="pw-title">Or use your password</h2>
+      <form id="password-form" autocomplete="on">
+        <label for="account">Steam account name</label>
+        <input id="account" name="account" autocomplete="username" required maxlength="64" autocapitalize="off" spellcheck="false">
+        <label for="password">Password</label>
+        <input id="password" name="password" type="password" autocomplete="current-password" required maxlength="256">
+        <button type="submit">Sign in</button>
+      </form>
+    </section>
+  </div>
+
+  <section id="guard" aria-labelledby="guard-title" hidden>
+    <h2 id="guard-title">Steam Guard</h2>
+    <p id="guard-text"></p>
+    <form id="code-form">
+      <label for="code">Code</label>
+      <input id="code" name="code" autocomplete="one-time-code" required maxlength="16" autocapitalize="characters" spellcheck="false">
+      <button type="submit">Submit code</button>
+    </form>
+  </section>
+
+  <section id="done" hidden>
+    <h2>Signed in</h2>
+    <p id="done-text"></p>
+  </section>
+</main>
+</body>
+</html>
