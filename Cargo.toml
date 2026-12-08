@@ -1,0 +1,55 @@
+[workspace]
+resolver = "3"
+members = ["apps/steamcli", "crates/*"]
+default-members = ["apps/steamcli"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.89"
+license = "MIT"
+
+[workspace.dependencies]
+# Internal crates (from SteamInRust, MIT; see NOTICE). Add others as they get used.
+proto = { path = "crates/proto" }
+net = { path = "crates/net" }
+
+# Protocol
+prost = "0.14"
+prost-build = "0.14"
+protox = "0.10"
+# rustls only (no OpenSSL): static musl builds and easy cross-compiling.
+# Both TLS stacks trust the system CA bundle (reqwest via
+# rustls-platform-verifier, the WebSocket via native roots).
+tokio-tungstenite = { version = "0.30", default-features = false, features = ["connect", "handshake", "stream", "rustls-tls-native-roots"] }
+# Pure-Rust crypto backend (ring); aws-lc-rs would need a C toolchain + cmake.
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12", "logging"] }
+futures-util = { version = "0.3", default-features = false, features = ["sink", "std"] }
+flate2 = "1"
+rsa = "0.9"
+rand = "0.8"
+base64 = "0.22"
+
+# Async + network
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "sync"] }
+reqwest = { version = "0.13", default-features = false, features = ["json", "rustls-no-provider", "query", "form", "http2"] }
+
+# Common
+serde = { version = "1", features = ["derive"] }
+thiserror = "2"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+anyhow = "1"
+clap = { version = "4", features = ["derive"] }
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = true
+
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+opt-level = 2
+debug = false

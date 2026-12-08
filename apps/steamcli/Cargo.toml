@@ -1,0 +1,12 @@
+[package]
+name = "steamcli"
+description = "Headless Steam client: download and update games, sync Steam Cloud saves"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+clap.workspace = true
+anyhow.workspace = true

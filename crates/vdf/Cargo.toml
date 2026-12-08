@@ -1,0 +1,11 @@
+[package]
+name = "vdf"
+description = "Parser for Valve's KeyValues (VDF / ACF) text format"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+thiserror.workspace = true

@@ -1,0 +1,15 @@
+[package]
+name = "proto"
+description = "Steam protobuf messages, generated from the vendored .proto files in ./protos"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+prost.workspace = true
+
+[build-dependencies]
+prost-build.workspace = true
+protox.workspace = true

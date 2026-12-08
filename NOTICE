@@ -1,0 +1,11 @@
+steamcli includes code from SteamInRust
+(https://github.com/madonchik123/SteamInRust), MIT License,
+Copyright (c) 2026 SteamInRust contributors. See LICENSE-SteamInRust.
+
+Crates derived from it: crates/vdf, crates/proto, crates/net, crates/auth,
+crates/depot.
+
+The .proto files in crates/proto/protos come from
+https://github.com/SteamTracking/Protobufs, which carries no license of its
+own: they are Valve's Steam protocol definitions, extracted from the Steam
+client and used here for interoperability (as upstream SteamInRust does).

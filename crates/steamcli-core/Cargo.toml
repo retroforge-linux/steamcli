@@ -1,0 +1,10 @@
+[package]
+name = "steamcli-core"
+description = "steamcli's Steam session, library, install and Cloud logic"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
