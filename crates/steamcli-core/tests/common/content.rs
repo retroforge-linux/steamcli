@@ -1,7 +1,8 @@
 //! Installable content: Tiny Game (500) on the fake CM and fake CDN.
 //!
 //! - 501 Linux: public 5011 (bin/game, data/a.pak, data/old.txt); beta 5012
-//!   changes one chunk of bin/game, drops old.txt and adds new.txt
+//!   changes one chunk of bin/game, drops old.txt and adds new.txt (app
+//!   info gives its download size, 777)
 //! - 502 Windows: public 5021 (game.exe)
 //! - 503 DLC 600 (any OS): public 5031 (dlc/pack.pak)
 //! - 504 Linux: not included in the account's license
@@ -25,7 +26,7 @@ pub const TINY_GAME: &str = r#""oslist" "windows,linux" }
     "config" { "installdir" "Tiny Game" }
     "depots" {
         "501" { "name" "Tiny Linux" "config" { "oslist" "linux" }
-                "manifests" { "public" { "gid" "5011" } "beta" { "gid" "5012" } } }
+                "manifests" { "public" { "gid" "5011" } "beta" { "gid" "5012" "download" "777" } } }
         "502" { "config" { "oslist" "windows" } "manifests" { "public" { "gid" "5021" } } }
         "503" { "dlcappid" "600" "manifests" { "public" { "gid" "5031" } } }
         "504" { "config" { "oslist" "linux" } "manifests" { "public" { "gid" "5041" } } }

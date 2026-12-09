@@ -410,3 +410,140 @@ fn uninstall_removes_a_link_but_not_its_target() {
     assert!(elsewhere.path().join("game").exists(), "target kept");
     assert!(library.app_state(7).unwrap().is_none());
 }
+
+impl Env {
+    async fn check(&self) -> Result<install::UpdateCheck, Error> {
+        install::check_update(&self.session, &self.library, GAME, &self.owned).await
+    }
+
+    /// Rewrite the install record, as if installed at another version.
+    fn edit_record(&self, edit: impl FnOnce(&mut AppState)) {
+        let mut state = self.library.app_state(GAME).unwrap().unwrap();
+        edit(&mut state);
+        install::acf::write(&self.library.app_manifest(GAME), &state, STEAM_ID).unwrap();
+    }
+}
+
+/// Every file and folder under `dir`: path, contents, modification time.
+fn snapshot(dir: &std::path::Path) -> Vec<(PathBuf, Vec<u8>, std::time::SystemTime)> {
+    let mut out = Vec::new();
+    for entry in std::fs::read_dir(dir).unwrap().flatten() {
+        let meta = entry.metadata().unwrap();
+        let path = entry.path();
+        if meta.is_dir() {
+            out.push((path.clone(), Vec::new(), meta.modified().unwrap()));
+            out.extend(snapshot(&path));
+        } else {
+            let data = std::fs::read(&path).unwrap();
+            out.push((path, data, meta.modified().unwrap()));
+        }
+    }
+    out.sort_by(|a, b| a.0.cmp(&b.0));
+    out
+}
+
+#[tokio::test]
+async fn check_finds_an_up_to_date_game() {
+    let env = env().await;
+    env.install(Options::default()).await.unwrap();
+
+    let check = env.check().await.unwrap();
+
+    // 504 is offered but not licensed: the update skips it, so no update.
+    assert_eq!(
+        check,
+        install::UpdateCheck {
+            app_id: GAME,
+            name: "Tiny Game".into(),
+            update: false,
+            branch: "public".into(),
+            build_id: 1,
+            latest_build_id: 1,
+            download_bytes: Some(0),
+        }
+    );
+}
+
+#[tokio::test]
+async fn check_finds_a_new_manifest_on_the_installed_branch() {
+    let env = env().await;
+    env.install(Options::default()).await.unwrap();
+    env.edit_record(|s| {
+        s.build_id = 0;
+        s.depots[0].manifest = 5010;
+    });
+
+    let check = env.check().await.unwrap();
+
+    assert!(check.update);
+    assert_eq!((check.build_id, check.latest_build_id), (0, 1));
+    assert_eq!(
+        check.download_bytes, None,
+        "app info gives no size for 5011"
+    );
+    // And the update agrees.
+    assert!(!env.install(Options::default()).await.unwrap().up_to_date);
+}
+
+#[tokio::test]
+async fn check_uses_the_installed_beta_branch() {
+    let env = env().await;
+    env.install(Options::default()).await.unwrap();
+    assert!(!env.check().await.unwrap().update, "public is current");
+    // Installed on beta when beta still had public's files.
+    env.edit_record(|s| s.branch = "beta".into());
+
+    let check = env.check().await.unwrap();
+
+    assert!(check.update, "beta has 5012");
+    assert_eq!(check.branch, "beta");
+    assert_eq!((check.build_id, check.latest_build_id), (1, 2));
+    assert_eq!(check.download_bytes, Some(777));
+}
+
+#[tokio::test]
+async fn check_downloads_and_writes_nothing() {
+    let env = env().await;
+    env.install(Options::default()).await.unwrap();
+    env.edit_record(|s| s.depots[0].manifest = 5010);
+    // An install of the game is running: the check doesn't wait for it.
+    let _lock = env.library.lock(GAME).unwrap();
+    let requests = env.cdn.requests();
+    let before = snapshot(env.library.root());
+
+    assert!(env.check().await.unwrap().update);
+
+    assert_eq!(env.cdn.requests(), requests, "no CDN request");
+    assert_eq!(snapshot(env.library.root()), before, "no file changed");
+}
+
+#[tokio::test]
+async fn check_reports_each_game_on_its_own() {
+    let env = env().await;
+    env.install(Options::default()).await.unwrap();
+    // Installed, but Steam doesn't know it any more.
+    let gone = AppState {
+        app_id: 999,
+        name: "Gone".into(),
+        install_dir: "Gone".into(),
+        ..env.library.app_state(GAME).unwrap().unwrap()
+    };
+    install::acf::write(&env.library.app_manifest(999), &gone, STEAM_ID).unwrap();
+
+    let results =
+        install::check_updates(&env.session, &env.library, &[999, GAME, 7], &env.owned).await;
+
+    let ids: Vec<u32> = results.iter().map(|(id, _)| *id).collect();
+    assert_eq!(ids, vec![999, GAME, 7]);
+    assert!(
+        matches!(results[0].1, Err(Error::UnknownApp(999))),
+        "{:?}",
+        results[0].1
+    );
+    assert!(!results[1].1.as_ref().unwrap().update);
+    assert!(
+        matches!(results[2].1, Err(Error::NotInstalled(7))),
+        "{:?}",
+        results[2].1
+    );
+}

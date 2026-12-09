@@ -7,12 +7,14 @@
 //! uninstalled.
 
 pub mod acf;
+pub mod check;
 pub(crate) mod content;
 pub mod layout;
 pub mod pick;
 mod plan;
 
 pub use acf::{AppState, InstalledDepot};
+pub use check::{UpdateCheck, check_update, check_updates};
 pub use layout::Library;
 
 use crate::library::{self, AppInfo};

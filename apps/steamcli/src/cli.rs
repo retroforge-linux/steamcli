@@ -144,6 +144,10 @@ pub struct UpdateArgs {
     /// Update every installed game.
     #[arg(long)]
     pub all: bool,
+    /// Only find out which games have an update (nothing is downloaded or
+    /// changed, and a running install isn't waited for).
+    #[arg(long)]
+    pub check: bool,
 }
 
 #[derive(Debug, Args)]
@@ -257,6 +261,38 @@ mod tests {
         assert!(matches!(
             all.command,
             Command::Update(UpdateArgs { all: true, .. })
+        ));
+    }
+
+    #[test]
+    fn parses_update_check() {
+        let cli =
+            Cli::try_parse_from(["steamcli", "update", "--check", "--all", "--json"]).unwrap();
+        assert!(cli.json);
+        assert!(matches!(
+            cli.command,
+            Command::Update(UpdateArgs {
+                all: true,
+                check: true,
+                ..
+            })
+        ));
+        let ids = Cli::try_parse_from(["steamcli", "update", "440", "500", "--check"]).unwrap();
+        let Command::Update(args) = ids.command else {
+            panic!("not update");
+        };
+        assert_eq!(
+            (args.app_ids, args.all, args.check),
+            (vec![440, 500], false, true)
+        );
+        assert!(
+            Cli::try_parse_from(["steamcli", "update", "--check"]).is_err(),
+            "ids or --all"
+        );
+        let plain = Cli::try_parse_from(["steamcli", "update", "440"]).unwrap();
+        assert!(matches!(
+            plain.command,
+            Command::Update(UpdateArgs { check: false, .. })
         ));
     }
 

@@ -1,5 +1,16 @@
 # Changelog
 
+## Unreleased
+
+- `update --check` (with app ids or `--all`) says which installed games an
+  update would change, without downloading or writing anything and without
+  waiting for an install that is running: each game is checked against the
+  OS, branch and language it was installed with. The JSON `result` has one
+  entry per game: `app_id`, `name`, `update`, `branch`, `build_id`,
+  `latest_build_id`, `download_bytes` (when app info gives every size), or
+  an `error` (`code`, `message`) for a game that couldn't be checked; such
+  a game doesn't fail the others or the command.
+
 ## 0.1.3 — 2026-12-08
 
 - `apps info` gives `frame_tso`: whether Valve's Steam Frame test runs the

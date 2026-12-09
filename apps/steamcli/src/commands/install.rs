@@ -131,6 +131,9 @@ pub async fn update(args: &UpdateArgs, library: Library, out: Output) -> anyhow:
     if ids.is_empty() {
         return out.result(&Vec::<Updated>::new(), "Nothing installed.");
     }
+    if args.check {
+        return check(&ids, &library, out).await;
+    }
     let interrupt = progress::Interrupt::listen(out.json);
     let online = online().await?;
     let mut results = Vec::new();
@@ -156,6 +159,130 @@ pub async fn update(args: &UpdateArgs, library: Library, out: Output) -> anyhow:
         ));
     }
     Ok(())
+}
+
+/// One entry of `update --check --json`.
+#[derive(Debug, Serialize)]
+struct Checked {
+    app_id: u32,
+    name: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    update: Option<bool>,
+    branch: String,
+    build_id: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    latest_build_id: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    download_bytes: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    error: Option<CheckError>,
+}
+
+#[derive(Debug, Serialize)]
+struct CheckError {
+    code: &'static str,
+    message: String,
+}
+
+/// `update --check`: what an update would change, without changing it.
+/// A game that can't be checked is an error in its entry, not of the run.
+async fn check(ids: &[u32], library: &Library, out: Output) -> anyhow::Result<()> {
+    let online = online().await?;
+    let results = install::check_updates(&online.session, library, ids, &online.owned).await;
+    online.session.log_off().await;
+    let entries: Vec<Checked> = results
+        .into_iter()
+        .map(|(id, result)| checked(id, result, library))
+        .collect();
+    out.result(&entries, &check_summary(&entries))
+}
+
+fn checked(
+    app_id: u32,
+    result: steamcli_core::Result<install::UpdateCheck>,
+    library: &Library,
+) -> Checked {
+    match result {
+        Ok(c) => Checked {
+            app_id,
+            name: c.name,
+            update: Some(c.update),
+            branch: c.branch,
+            build_id: c.build_id,
+            latest_build_id: Some(c.latest_build_id),
+            download_bytes: c.download_bytes,
+            error: None,
+        },
+        Err(e) => {
+            // What the install record says, when it can be read.
+            let state = library.app_state(app_id).ok().flatten();
+            let e = anyhow::Error::from(e);
+            Checked {
+                app_id,
+                name: state.as_ref().map_or_else(String::new, |s| s.name.clone()),
+                update: None,
+                branch: state
+                    .as_ref()
+                    .map_or_else(String::new, |s| s.branch.clone()),
+                build_id: state.map_or(0, |s| s.build_id),
+                latest_build_id: None,
+                download_bytes: None,
+                error: Some(CheckError {
+                    code: events::error_code(&e),
+                    message: format!("{e:#}"),
+                }),
+            }
+        }
+    }
+}
+
+fn check_summary(entries: &[Checked]) -> String {
+    let updates: Vec<&Checked> = entries.iter().filter(|c| c.update == Some(true)).collect();
+    let failed: Vec<&Checked> = entries.iter().filter(|c| c.error.is_some()).collect();
+    let mut s = String::new();
+    if updates.is_empty() && failed.is_empty() {
+        return "Everything is up to date.".into();
+    }
+    if !updates.is_empty() {
+        let _ = writeln!(
+            s,
+            "{:>8}  {:<10}  {:<10}  {:>10}  NAME",
+            "APPID", "BUILD", "LATEST", "DOWNLOAD"
+        );
+        for c in &updates {
+            let mut name: String = c.name.chars().filter(|c| !c.is_control()).collect();
+            if c.branch != "public" {
+                let _ = write!(name, " ({})", c.branch);
+            }
+            let _ = writeln!(
+                s,
+                "{:>8}  {:<10}  {:<10}  {:>10}  {name}",
+                c.app_id,
+                c.build_id,
+                c.latest_build_id.unwrap_or(0),
+                c.download_bytes.map_or_else(|| "?".into(), format::size)
+            );
+        }
+    }
+    for c in &failed {
+        let message = c.error.as_ref().map_or("", |e| e.message.as_str());
+        let who = if c.name.is_empty() {
+            format!("app {}", c.app_id)
+        } else {
+            format!("app {} ({})", c.app_id, c.name)
+        };
+        let _ = writeln!(s, "{who}: cannot check: {}", format::clean(message));
+    }
+    let games = |n: usize| if n == 1 { "game" } else { "games" };
+    let _ = write!(
+        s,
+        "{} of {} {} {} an update.",
+        updates.len(),
+        entries.len(),
+        games(entries.len()),
+        if updates.len() == 1 { "has" } else { "have" }
+    );
+    s
 }
 
 fn update_summary(results: &[Updated]) -> String {
@@ -413,6 +540,79 @@ mod tests {
             update_summary(&results),
             "Tiny Game is up to date (build 1, linux).\napp 7: boom"
         );
+    }
+
+    fn up_to_date(app_id: u32, name: &str) -> Checked {
+        Checked {
+            app_id,
+            name: name.into(),
+            update: Some(false),
+            branch: "public".into(),
+            build_id: 1,
+            latest_build_id: Some(1),
+            download_bytes: Some(0),
+            error: None,
+        }
+    }
+
+    #[test]
+    fn check_summary_when_all_is_current() {
+        let entries = [up_to_date(500, "Tiny Game"), up_to_date(440, "TF2")];
+        assert_eq!(check_summary(&entries), "Everything is up to date.");
+    }
+
+    #[test]
+    fn check_summary_lists_updates_and_failures() {
+        let entries = [
+            Checked {
+                update: Some(true),
+                branch: "beta".into(),
+                latest_build_id: Some(2),
+                download_bytes: Some(2048),
+                ..up_to_date(500, "Tiny Game")
+            },
+            Checked {
+                update: Some(true),
+                latest_build_id: Some(9),
+                download_bytes: None,
+                ..up_to_date(440, "TF2")
+            },
+            up_to_date(1, "Current"),
+            Checked {
+                update: None,
+                latest_build_id: None,
+                download_bytes: None,
+                error: Some(CheckError {
+                    code: "unknown_app",
+                    message: "boom".into(),
+                }),
+                ..up_to_date(7, "Gone")
+            },
+        ];
+        assert_eq!(
+            check_summary(&entries),
+            "   APPID  BUILD       LATEST        DOWNLOAD  NAME\n\
+             \x20    500  1           2              2.0 KiB  Tiny Game (beta)\n\
+             \x20    440  1           9                    ?  TF2\n\
+             app 7 (Gone): cannot check: boom\n\
+             2 of 4 games have an update."
+        );
+    }
+
+    #[test]
+    fn check_entries_as_json() {
+        let ok = serde_json::to_value(up_to_date(500, "Tiny Game")).unwrap();
+        assert_eq!(
+            ok,
+            serde_json::json!({"app_id": 500, "name": "Tiny Game", "update": false,
+                "branch": "public", "build_id": 1, "latest_build_id": 1, "download_bytes": 0})
+        );
+        let lib = Library::new("/nowhere");
+        let failed = checked(7, Err(steamcli_core::Error::UnknownApp(7)), &lib);
+        let json = serde_json::to_value(&failed).unwrap();
+        assert_eq!(json["error"]["code"], "unknown_app");
+        assert!(json.get("update").is_none(), "{json}");
+        assert_eq!(json["app_id"], 7);
     }
 
     #[test]

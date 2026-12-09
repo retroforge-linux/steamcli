@@ -28,6 +28,8 @@ struct Shared {
     /// (depot, sha hex) → encrypted chunk.
     chunks: Mutex<HashMap<(u32, String), Vec<u8>>>,
     chunk_requests: AtomicUsize,
+    /// Every request: server checks, manifests and chunks.
+    requests: AtomicUsize,
     /// Chunk requests after this many hang until `release`.
     stall_after: Mutex<Option<usize>>,
     released: Notify,
@@ -42,7 +44,7 @@ impl FakeCdn {
     pub async fn start() -> FakeCdn {
         let shared = Arc::new(Shared::default());
         let app = Router::new()
-            .route("/", get(|| async { "ok" }))
+            .route("/", get(ping))
             .route("/depot/{depot}/manifest/{gid}/5/{code}", get(manifest))
             .route("/depot/{depot}/chunk/{sha}", get(chunk))
             .with_state(shared.clone());
@@ -131,6 +133,11 @@ impl FakeCdn {
         self.shared.chunk_requests.load(Ordering::SeqCst)
     }
 
+    /// Requests of any kind so far (server checks, manifests, chunks).
+    pub fn requests(&self) -> usize {
+        self.shared.requests.load(Ordering::SeqCst)
+    }
+
     /// Requests after the first `n` chunk requests hang until [`release`].
     pub fn stall_after(&self, n: usize) {
         *self.shared.stall_after.lock().unwrap() = Some(n);
@@ -143,10 +150,16 @@ impl FakeCdn {
     }
 }
 
+async fn ping(State(shared): State<Arc<Shared>>) -> &'static str {
+    shared.requests.fetch_add(1, Ordering::SeqCst);
+    "ok"
+}
+
 async fn manifest(
     State(shared): State<Arc<Shared>>,
     Path((depot, gid, code)): Path<(u32, u64, u64)>,
 ) -> Result<Vec<u8>, StatusCode> {
+    shared.requests.fetch_add(1, Ordering::SeqCst);
     let manifests = shared.manifests.lock().unwrap();
     match manifests.get(&(depot, gid)) {
         Some((zipped, needed)) if *needed == code => Ok(zipped.clone()),
@@ -159,6 +172,7 @@ async fn chunk(
     State(shared): State<Arc<Shared>>,
     Path((depot, sha)): Path<(u32, String)>,
 ) -> Result<Vec<u8>, StatusCode> {
+    shared.requests.fetch_add(1, Ordering::SeqCst);
     let n = shared.chunk_requests.fetch_add(1, Ordering::SeqCst) + 1;
     loop {
         // Register before checking, so a release in between isn't missed.

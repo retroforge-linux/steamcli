@@ -101,7 +101,7 @@ fn handles_interrupts(command: &Command) -> bool {
         command,
         Command::Login(_)
             | Command::Install(_)
-            | Command::Update(_)
+            | Command::Update(cli::UpdateArgs { check: false, .. })
             | Command::Verify(_)
             | Command::Shaders(_)
     )
