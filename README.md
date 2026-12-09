@@ -40,6 +40,7 @@ steamcli cloud list 440     # Cloud saves, here and in the Cloud, and what a syn
 steamcli cloud sync 440     # sync saves both ways: before and after playing
 steamcli cloud sync 440 --prefer remote   # settle files changed on both sides
 steamcli cloud delete 440 '%GameInstall%save.dat'   # delete files in the Cloud and here (asks; --all, --yes)
+steamcli shaders fetch 440  # Steam's shader pre-cache into steamapps/shadercache/440
 ```
 
 `login` serves a page on `http://127.0.0.1:<port>/<random token>/` with a QR
@@ -150,6 +151,7 @@ Error `code`s: `usage` (exit 2), `not_logged_in`, `login_rejected`,
 `invalid_argument`, `confirmation_required` (pass `--yes`; there are no
 prompts with `--json`), `update_failed`, `no_cloud`,
 `cloud_conflict` (see below), `cloud` (a Cloud transfer failed),
+`no_shader_access` (the license doesn't give the shader pre-cache),
 `internal` (a crash; exit 101), `error` (anything else). Warning `code`s:
 `apps_unreadable`, `app_info_unavailable`, `bad_install_record`,
 `no_manifest_request_code`, `resume_not_saved`, `saved_login_ignored`,
@@ -170,6 +172,15 @@ listed, a `reason` marking changes here never uploaded, and running it
 again finishes a delete that stopped half way. On `cloud_conflict`, run `cloud sync --dry-run`
 (or `cloud list`) to show the conflicting files with both versions, then
 sync again with `--prefer local` or `--prefer remote`.
+
+The `result` of `shaders fetch` has `app_id`, `dir` and `buckets`: each with
+`driver_desc` (`G7:VulkanPipelinesV6` for the bucket every GPU shares,
+`G7:VulkanPipelinesV6_<hash>` for an engine bucket, with `engine_hash`),
+`manifest_id`, `bytes` and `state`: `downloaded`, `unchanged` (already here
+at that version) or `none` (Steam has no such bucket: no error). Engine
+buckets are those of the game's own recording folders,
+`fozpipelinesv6/steamapprun_pipeline_cache.<hash>`; their `bucket.json` is
+left as it is.
 
 To stop a download, send SIGINT: the `stopping` event follows, then an
 `error` with code `stopped` once the chunks in flight are written. Running

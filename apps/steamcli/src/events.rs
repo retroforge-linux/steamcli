@@ -180,6 +180,7 @@ fn core_code(e: &Core) -> &'static str {
         Core::NoCloud(_) => "no_cloud",
         Core::CloudConflict(_) => "cloud_conflict",
         Core::Cloud(_) => "cloud",
+        Core::NoShaderAccess(_) => "no_shader_access",
     }
 }
 
