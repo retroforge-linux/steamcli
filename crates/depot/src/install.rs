@@ -845,11 +845,12 @@ fn unix_finish(dir: &Path, jobs: &[DepotJob]) -> Result<()> {
                 ensure_real_dir(parent)?;
             }
             std::os::unix::fs::symlink(&target, &path)?;
-        } else if !f.directory && (f.executable || is_bundle_program(&f.name)) {
+        } else if !f.directory {
             let path = resolve_inside(dir, &f.name)?;
             if let Ok(m) = fs::symlink_metadata(&path)
                 && !is_symlink_or_reparse(&m)
                 && m.is_file()
+                && (f.executable || is_bundle_program(&f.name) || is_program(&path))
             {
                 let mode = m.permissions().mode();
                 if mode & 0o111 != 0o111 {
@@ -859,6 +860,20 @@ fn unix_finish(dir: &Path, jobs: &[DepotJob]) -> Result<()> {
         }
     }
     Ok(())
+}
+
+/// A Linux program or script by its first bytes (an ELF header or `#!`). Many
+/// depots don't flag their programs as executable: Valve's own FEX tool (app
+/// 3127680) flags none of its 42 files, nor do Megabonk's Linux build or the
+/// Steam Linux Runtimes, whose programs Steam's client runs all the same.
+#[cfg(unix)]
+fn is_program(path: &Path) -> bool {
+    use std::io::Read;
+    let mut head = [0u8; 4];
+    let Ok(n) = fs::File::open(path).and_then(|f| f.take(4).read(&mut head)) else {
+        return false;
+    };
+    head[..n].starts_with(b"#!") || head[..n] == *b"\x7fELF"
 }
 
 /// The program inside a macOS app bundle (`X.app/Contents/MacOS/X`); some
@@ -915,8 +930,17 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(dir.join("G.app/Contents/MacOS")).unwrap();
         fs::create_dir_all(dir.join("Lib.framework/Versions/A")).unwrap();
-        for f in ["G.app/Contents/MacOS/G", "run.sh", "data.txt"] {
-            fs::write(dir.join(f), b"x").unwrap();
+        for (f, body) in [
+            ("G.app/Contents/MacOS/G", &b"x"[..]),
+            ("run.sh", b"x"),
+            ("data.txt", b"x"),
+            ("game.x86_64", b"\x7fELF\x02\x01"),
+            ("start", b"#!/bin/sh\n"),
+            ("go", b"#!"),
+            ("short", b"#"),
+            ("elfish.dat", b"\x7fEL"),
+        ] {
+            fs::write(dir.join(f), body).unwrap();
             fs::set_permissions(dir.join(f), fs::Permissions::from_mode(0o644)).unwrap();
         }
         let manifest = Manifest {
@@ -924,6 +948,11 @@ mod tests {
                 entry("G.app/Contents/MacOS/G", false, None),
                 entry("run.sh", true, None),
                 entry("data.txt", false, None),
+                entry("game.x86_64", false, None),
+                entry("start", false, None),
+                entry("go", false, None),
+                entry("short", false, None),
+                entry("elfish.dat", false, None),
                 entry("Lib.framework/Versions/Current", false, Some("A")),
             ],
             ..Default::default()
@@ -941,6 +970,12 @@ mod tests {
         assert_eq!(mode("G.app/Contents/MacOS/G"), 0o755);
         assert_eq!(mode("run.sh"), 0o755);
         assert_eq!(mode("data.txt"), 0o644);
+        // Unflagged, but a program by its first bytes.
+        assert_eq!(mode("game.x86_64"), 0o755);
+        assert_eq!(mode("start"), 0o755);
+        assert_eq!(mode("go"), 0o755);
+        assert_eq!(mode("short"), 0o644);
+        assert_eq!(mode("elfish.dat"), 0o644);
         assert_eq!(
             fs::read_link(dir.join("Lib.framework/Versions/Current")).unwrap(),
             Path::new("A")
