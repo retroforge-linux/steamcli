@@ -1,7 +1,10 @@
 # Changelog
 
-## Unreleased
+## 0.1.3 — 2026-12-08
 
+- `apps info` gives `frame_tso`: whether Valve's Steam Frame test runs the
+  game with FEX's x86 memory ordering (TSO) on ("1") or off ("0"); empty
+  when the test says nothing.
 - `shaders fetch <appid>` downloads Steam's shader pre-cache (Vulkan
   pipeline caches) as Steam's client does: the bucket every GPU shares and
   the bucket of each engine the game has recorded pipelines for, into
