@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.1.2 — 2026-12-08
+
+- Linux programs and scripts are made executable by their first bytes (an
+  ELF header or `#!`) as well as by the manifest's flag, which many depots
+  leave out: Valve's FEX tool, the Steam Linux Runtimes and games such as
+  Megabonk had none of their programs executable. `verify` fixes an app
+  installed before.
+
 ## 0.1.1 — 2026-12-08
 
 - `apps info` shows the app's launch entries (`config/launch`: executable,
