@@ -5,6 +5,7 @@ pub mod apps;
 pub mod cloud;
 pub mod install;
 pub mod login;
+pub mod shaders;
 
 use anyhow::Context;
 use serde::Serialize;

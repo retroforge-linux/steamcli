@@ -43,6 +43,7 @@ async fn main() {
         Command::Installed => commands::install::open_library(cli.library.clone())
             .and_then(|l| commands::install::installed(l, out)),
         Command::Cloud(cmd) => with_library(&cli, |l| commands::cloud::run(cmd, l, out)).await,
+        Command::Shaders(cmd) => with_library(&cli, |l| commands::shaders::run(cmd, l, out)).await,
     };
     let code = match result {
         Ok(()) => 0,
@@ -98,7 +99,11 @@ fn usage_error(e: clap::Error) -> ! {
 fn handles_interrupts(command: &Command) -> bool {
     matches!(
         command,
-        Command::Login(_) | Command::Install(_) | Command::Update(_) | Command::Verify(_)
+        Command::Login(_)
+            | Command::Install(_)
+            | Command::Update(_)
+            | Command::Verify(_)
+            | Command::Shaders(_)
     )
 }
 
@@ -139,6 +144,7 @@ fn command_name(command: &Command) -> &'static str {
         Command::Cloud(cli::CloudCommand::List(_)) => "cloud list",
         Command::Cloud(cli::CloudCommand::Sync(_)) => "cloud sync",
         Command::Cloud(cli::CloudCommand::Delete(_)) => "cloud delete",
+        Command::Shaders(cli::ShadersCommand::Fetch(_)) => "shaders fetch",
     }
 }
 

@@ -14,6 +14,7 @@ pub const NEED_TWO_FACTOR: i32 = 85;
 pub const LOGIN_THROTTLED: i32 = 87;
 pub const TWO_FACTOR_MISMATCH: i32 = 88;
 pub const ACCESS_DENIED: i32 = 15;
+pub const NO_MATCH: i32 = 42;
 pub const LOGON_SESSION_REPLACED: i32 = 34;
 
 pub fn describe(code: i32, detail: &str) -> String {

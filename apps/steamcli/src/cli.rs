@@ -48,6 +48,17 @@ pub enum Command {
     /// Steam Cloud saves: see them, and sync them both ways.
     #[command(subcommand)]
     Cloud(CloudCommand),
+    /// Steam's shader pre-cache (Vulkan pipeline caches) for a game.
+    #[command(subcommand)]
+    Shaders(ShadersCommand),
+}
+
+#[derive(Debug, Subcommand)]
+pub enum ShadersCommand {
+    /// Download the game's shader pre-cache into the library's
+    /// steamapps/shadercache/<appid>: the bucket every GPU shares, and the
+    /// bucket of each engine the game has recorded pipelines for.
+    Fetch(AppArg),
 }
 
 #[derive(Debug, Subcommand)]
@@ -247,5 +258,17 @@ mod tests {
             all.command,
             Command::Update(UpdateArgs { all: true, .. })
         ));
+    }
+
+    #[test]
+    fn parses_shaders_fetch() {
+        let cli =
+            Cli::try_parse_from(["steamcli", "shaders", "fetch", "3405340", "--json"]).unwrap();
+        assert!(cli.json);
+        assert!(matches!(
+            cli.command,
+            Command::Shaders(ShadersCommand::Fetch(AppArg { app_id: 3405340 }))
+        ));
+        assert!(Cli::try_parse_from(["steamcli", "shaders", "fetch"]).is_err());
     }
 }

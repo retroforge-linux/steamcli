@@ -1,5 +1,5 @@
 //! steamcli's Steam logic: session, login, saved credentials, the account's
-//! library and installs (later: Cloud saves).
+//! library, installs, Cloud saves and shader pre-caches.
 
 pub mod cloud;
 pub mod credentials;
@@ -8,6 +8,7 @@ pub mod library;
 pub mod login;
 pub mod paths;
 pub mod session;
+pub mod shaders;
 
 pub use credentials::{Credentials, TokenStore};
 pub use session::{Endpoint, Session};
@@ -73,6 +74,8 @@ pub enum Error {
     CloudConflict(usize),
     #[error("Steam Cloud: {0}")]
     Cloud(String),
+    #[error("this account's license doesn't give app {0}'s shader pre-cache")]
+    NoShaderAccess(u32),
 }
 
 pub type Result<T> = std::result::Result<T, Error>;

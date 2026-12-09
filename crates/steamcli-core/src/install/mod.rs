@@ -7,7 +7,7 @@
 //! uninstalled.
 
 pub mod acf;
-mod content;
+pub(crate) mod content;
 pub mod layout;
 pub mod pick;
 mod plan;

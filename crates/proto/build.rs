@@ -18,6 +18,7 @@ const FILES: &[&str] = &[
     "content_manifest.proto",
     "steammessages_contentsystem.steamclient.proto",
     "steammessages_cloud.steamclient.proto",
+    "steammessages_shader.steamclient.proto",
 ];
 
 fn main() {

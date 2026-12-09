@@ -1,5 +1,15 @@
 # Changelog
 
+## Unreleased
+
+- `shaders fetch <appid>` downloads Steam's shader pre-cache (Vulkan
+  pipeline caches) as Steam's client does: the bucket every GPU shares and
+  the bucket of each engine the game has recorded pipelines for, into
+  `steamapps/shadercache/<appid>/fozpipelinesv6`. A bucket already there at
+  its current version is skipped; one Steam doesn't have is no error. While
+  steamcli installs the same game, it fails with `busy` (and the other way
+  round).
+
 ## 0.1.2 — 2026-12-08
 
 - Linux programs and scripts are made executable by their first bytes (an
