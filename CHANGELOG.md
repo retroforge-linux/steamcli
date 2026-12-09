@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.1.5 — 2026-12-09
 
 - Downloads are faster on slow ARM CPUs: chunks are decrypted, decompressed
   and checked on every core at once; AES uses the ARMv8 crypto instructions
