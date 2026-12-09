@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.1.4 — 2026-12-09
 
 - `update --check` (with app ids or `--all`) says which installed games an
   update would change, without downloading or writing anything and without
