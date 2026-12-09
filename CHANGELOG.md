@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased
+
+- Downloads are faster on slow ARM CPUs: chunks are decrypted, decompressed
+  and checked on every core at once; AES uses the ARMv8 crypto instructions
+  when the CPU has them; LZMA chunks are decoded by the 7-Zip LZMA SDK (26.06,
+  public domain) with its ARM64 assembly decoder; deflate goes through
+  zlib-ng. On a Snapdragon 662 handheld a Hades download went from 49 to
+  about 160 Mbit/s.
+
 ## 0.1.4 — 2026-12-09
 
 - `update --check` (with app ids or `--all`) says which installed games an

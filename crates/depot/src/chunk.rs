@@ -6,8 +6,6 @@ use std::io::Read;
 
 const MAX_CHUNK_SIZE: usize = 32 * 1024 * 1024;
 const MAX_PREALLOC: usize = 1024 * 1024;
-/// What an LZMA chunk's dictionary may take (KiB): a chunk is at most 32 MiB.
-const LZMA_MEM_LIMIT_KB: u32 = 64 * 1024;
 
 pub fn decode(raw: &[u8], key: &[u8]) -> Result<Vec<u8>> {
     let plain = crypto::symmetric_decrypt(raw, key)?;
@@ -16,10 +14,13 @@ pub fn decode(raw: &[u8], key: &[u8]) -> Result<Vec<u8>> {
 
 pub fn decompress(data: &[u8]) -> Result<Vec<u8>> {
     if data.starts_with(b"VSZa") {
+        tracing::trace!(format = "zstd", "chunk");
         vzstd(data)
     } else if data.starts_with(b"VZa") {
+        tracing::trace!(format = "lzma", "chunk");
         vzip(data)
     } else if data.starts_with(b"PK") {
+        tracing::trace!(format = "zip", "chunk");
         pkzip(data)
     } else {
         Err(Error::Format("unknown chunk compression".into()))
@@ -37,29 +38,109 @@ fn vzip(data: &[u8]) -> Result<Vec<u8>> {
     if size > MAX_CHUNK_SIZE as u64 {
         return Err(Error::Format("vzip chunk exceeds 32 MiB limit".into()));
     }
-    let props = &data[7..12];
-    let body = &data[12..data.len() - 10];
-    // Rebuild a classic .lzma header: properties + 64-bit size.
-    let mut stream = Vec::with_capacity(13 + body.len());
-    stream.extend_from_slice(props);
-    stream.extend_from_slice(&size.to_le_bytes());
-    stream.extend_from_slice(body);
-    let reader = lzma_rust2::LzmaReader::new_mem_limit(
-        std::io::Cursor::new(stream),
-        LZMA_MEM_LIMIT_KB,
-        None,
-    )
-    .map_err(|e| Error::Format(format!("lzma: {e}")))?;
-    let mut out = Vec::with_capacity((size as usize).min(MAX_PREALLOC));
-    reader
-        .take(MAX_CHUNK_SIZE as u64 + 1)
-        .read_to_end(&mut out)
-        .map_err(|e| Error::Format(format!("lzma: {e}")))?;
-    if out.len() > MAX_CHUNK_SIZE {
-        return Err(Error::Format("vzip chunk exceeds 32 MiB limit".into()));
+    lzma_sdk::decode(&data[7..12], &data[12..data.len() - 10], size as usize)
+}
+
+/// The LZMA SDK's decoder (lzma-sdk/, built by build.rs): on aarch64 its
+/// assembler loop, 1.5-1.7x lzma-rust2 on an ARM handheld.
+mod lzma_sdk {
+    use crate::{Error, Result};
+    use std::alloc::{Layout, alloc, dealloc};
+    use std::ffi::c_void;
+
+    #[repr(C)]
+    struct ISzAlloc {
+        alloc: unsafe extern "C" fn(*const ISzAlloc, usize) -> *mut c_void,
+        free: unsafe extern "C" fn(*const ISzAlloc, *mut c_void),
     }
-    out.truncate(size as usize);
-    Ok(out)
+
+    unsafe extern "C" {
+        /// LzmaDec.h: decodes a whole LZMA stream from memory into `dest`.
+        fn LzmaDecode(
+            dest: *mut u8,
+            dest_len: *mut usize,
+            src: *const u8,
+            src_len: *mut usize,
+            props: *const u8,
+            props_size: u32,
+            finish_mode: i32,
+            status: *mut i32,
+            alloc: *const ISzAlloc,
+        ) -> i32;
+    }
+
+    const FINISH_ANY: i32 = 0;
+    /// The size sits in front of each block the SDK asks for (its probability
+    /// tables): 16 bytes keep the block 16-aligned.
+    const HEADER: usize = 16;
+
+    unsafe extern "C" fn sdk_alloc(_: *const ISzAlloc, size: usize) -> *mut c_void {
+        let Ok(layout) = Layout::from_size_align(size.saturating_add(HEADER), HEADER) else {
+            return std::ptr::null_mut();
+        };
+        // SAFETY: the layout is never zero-sized (HEADER > 0).
+        let base = unsafe { alloc(layout) };
+        if base.is_null() {
+            return std::ptr::null_mut();
+        }
+        // SAFETY: base holds HEADER bytes, aligned for usize, ahead of the block.
+        unsafe {
+            base.cast::<usize>().write(size);
+            base.add(HEADER).cast()
+        }
+    }
+
+    unsafe extern "C" fn sdk_free(_: *const ISzAlloc, block: *mut c_void) {
+        if block.is_null() {
+            return;
+        }
+        // SAFETY: block came from sdk_alloc, which put its size HEADER bytes ahead.
+        unsafe {
+            let base = block.cast::<u8>().sub(HEADER);
+            let size = base.cast::<usize>().read();
+            dealloc(
+                base,
+                Layout::from_size_align_unchecked(size + HEADER, HEADER),
+            );
+        }
+    }
+
+    static ALLOC: ISzAlloc = ISzAlloc {
+        alloc: sdk_alloc,
+        free: sdk_free,
+    };
+
+    /// Exactly `size` bytes from raw LZMA data (`props`: its 5 property bytes).
+    /// The output buffer is the decoder's dictionary: nothing else is allocated
+    /// but its probability tables (at most a few MiB, from the properties).
+    pub(super) fn decode(props: &[u8], body: &[u8], size: usize) -> Result<Vec<u8>> {
+        let mut out = Vec::<u8>::with_capacity(size);
+        let (mut out_len, mut in_len, mut status) = (size, body.len(), 0i32);
+        // SAFETY: out has room for `size` bytes and the decoder writes at most
+        // out_len = size of them; it reads at most in_len bytes of body and the
+        // 5 bytes of props; ALLOC lives for the whole program.
+        let res = unsafe {
+            LzmaDecode(
+                out.as_mut_ptr(),
+                &mut out_len,
+                body.as_ptr(),
+                &mut in_len,
+                props.as_ptr(),
+                props.len() as u32,
+                FINISH_ANY,
+                &mut status,
+                &ALLOC,
+            )
+        };
+        if res != 0 || out_len != size {
+            return Err(Error::Format(format!(
+                "lzma: error {res}, {out_len} of {size} bytes"
+            )));
+        }
+        // SAFETY: the decoder wrote all `size` bytes.
+        unsafe { out.set_len(size) };
+        Ok(out)
+    }
 }
 
 /// Valve's zstd wrapper: "VSZa" + u32 crc, then a zstd frame, then a footer.
@@ -178,5 +259,95 @@ mod tests {
             decompress(&vzip_bad).is_err(),
             "vzip chunk > 32 MiB must fail"
         );
+    }
+
+    /// Valve's VZip wrapper around a raw LZMA stream of `plain`.
+    fn vzip_of(plain: &[u8]) -> Vec<u8> {
+        use std::io::Write;
+        let opts = lzma_rust2::LzmaOptions::with_preset(6);
+        let mut w =
+            lzma_rust2::LzmaWriter::new_use_header(Vec::new(), &opts, Some(plain.len() as u64))
+                .unwrap();
+        w.write_all(plain).unwrap();
+        let lz = w.finish().unwrap();
+        // .lzma: 5 bytes of properties, u64 size, data.
+        let mut out = b"VZa\0\0\0\0".to_vec();
+        out.extend_from_slice(&lz[..5]);
+        out.extend_from_slice(&lz[13..]);
+        out.extend_from_slice(&[0; 4]);
+        out.extend_from_slice(&(plain.len() as u32).to_le_bytes());
+        out.extend_from_slice(b"zv");
+        out
+    }
+
+    /// Deterministic noise (xorshift64), for incompressible test data.
+    fn noise(len: usize, mut seed: u64) -> Vec<u8> {
+        (0..len)
+            .map(|_| {
+                seed ^= seed << 13;
+                seed ^= seed >> 7;
+                seed ^= seed << 17;
+                seed as u8
+            })
+            .collect()
+    }
+
+    #[test]
+    fn decodes_lzma_chunks() {
+        let key = [5u8; 32];
+        let text: Vec<u8> = b"steam depot chunk "
+            .iter()
+            .copied()
+            .cycle()
+            .take(3 << 20)
+            .collect();
+        for plain in [
+            vec![7u8],
+            noise(1000, 1),
+            noise(1 << 20, 2),
+            text.clone(),
+            [noise(300_000, 3), text[..700_000].to_vec()].concat(),
+        ] {
+            let enc = crate::crypto::symmetric_encrypt(&vzip_of(&plain), &key, [2u8; 16]);
+            let out = decode(&enc, &key).unwrap();
+            assert_eq!(out.len(), plain.len());
+            assert!(out == plain, "lzma round trip of {} bytes", plain.len());
+        }
+    }
+
+    #[test]
+    fn rejects_broken_lzma_chunks() {
+        let chunk = vzip_of(&noise(200_000, 4));
+        // The body cut short: the decoder runs out of input.
+        let mut cut = chunk[..chunk.len() / 2].to_vec();
+        cut.extend_from_slice(&chunk[chunk.len() - 10..]);
+        assert!(decompress(&cut).is_err());
+        // A footer size past the stream's end.
+        let mut long = chunk.clone();
+        let n = long.len();
+        long[n - 6..n - 2].copy_from_slice(&400_000u32.to_le_bytes());
+        assert!(decompress(&long).is_err());
+        // Properties no LZMA stream has (lc+lp+pb byte >= 225).
+        let mut props = chunk.clone();
+        props[7] = 230;
+        assert!(decompress(&props).is_err());
+    }
+
+    #[test]
+    fn survives_garbage_lzma_bodies() {
+        // Random bodies behind valid properties: an error or some bytes, never a crash.
+        for i in 0..3000u64 {
+            let body = noise(1 + (i as usize * 37) % 4096, i + 11);
+            let size = 1 + (i as u32 * 7919) % 65_536;
+            let mut chunk = b"VZa\0\0\0\0".to_vec();
+            chunk.extend_from_slice(&[0x5d, 0, 0, 0x10, 0]);
+            chunk.extend_from_slice(&body);
+            chunk.extend_from_slice(&[0; 4]);
+            chunk.extend_from_slice(&size.to_le_bytes());
+            chunk.extend_from_slice(b"zv");
+            if let Ok(out) = decompress(&chunk) {
+                assert_eq!(out.len(), size as usize);
+            }
+        }
     }
 }
