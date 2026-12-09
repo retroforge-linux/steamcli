@@ -28,6 +28,9 @@ pub struct AppInfo {
     /// The same from Valve's Steam Frame (arm64) test, `common/steam_frame_compatibility/configuration/
     /// recommended_runtime`; empty for a game the Frame test has not covered.
     pub frame_runtime: String,
+    /// `common/steam_frame_compatibility/configuration/tso_enable`: whether Valve's Frame test runs
+    /// the game with x86 memory ordering emulated in FEX ("1", "0"); empty when it says nothing.
+    pub frame_tso: String,
     /// `extended/app_mappings`: on Valve's compatibility tool lists (apps 891390 and 3043620), the
     /// games Valve itself maps to a tool. Empty for every other app.
     #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -166,6 +169,7 @@ pub fn parse(app_id: u32, text: &str) -> Option<AppInfo> {
         launch: parse_launch(info),
         deck_runtime: recommended_runtime(common, "steam_deck_compatibility"),
         frame_runtime: recommended_runtime(common, "steam_frame_compatibility"),
+        frame_tso: frame_tso(common),
         tool_mappings: parse_tool_mappings(info),
     })
 }
@@ -304,6 +308,18 @@ fn recommended_runtime(common: &vdf::Obj, test: &str) -> String {
         .and_then(|c| c.str("recommended_runtime"))
         .unwrap_or_default()
         .to_string()
+}
+
+fn frame_tso(common: &vdf::Obj) -> String {
+    let v = common
+        .path(&["steam_frame_compatibility", "configuration"])
+        .and_then(|c| c.str("tso_enable"))
+        .unwrap_or_default();
+    if v == "0" || v == "1" {
+        v.to_string()
+    } else {
+        String::new()
+    }
 }
 
 fn parse_tool_mappings(info: &vdf::Obj) -> Vec<ToolMapping> {
@@ -534,10 +550,11 @@ mod tests {
             "steam_deck_compatibility" { "category" "3"
                 "configuration" { "recommended_runtime" "proton-10.0-3RC" } }
             "steam_frame_compatibility" { "category" "3"
-                "configuration" { "recommended_runtime" "proton-stable" } } } }"#;
+                "configuration" { "recommended_runtime" "proton-stable" "tso_enable" "0" } } } }"#;
         let g = parse(70, game).unwrap();
         assert_eq!(g.deck_runtime, "proton-10.0-3RC");
         assert_eq!(g.frame_runtime, "proton-stable");
+        assert_eq!(g.frame_tso, "0");
         assert!(parse(440, TF2).unwrap().frame_runtime.is_empty());
         assert!(g.tool_mappings.is_empty());
         assert!(parse(440, TF2).unwrap().deck_runtime.is_empty());

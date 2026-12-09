@@ -130,6 +130,7 @@ mod tests {
             launch: Vec::new(),
             deck_runtime: String::new(),
             frame_runtime: String::new(),
+            frame_tso: String::new(),
             tool_mappings: Vec::new(),
         }
     }
