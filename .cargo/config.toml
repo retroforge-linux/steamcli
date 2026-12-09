@@ -1,0 +1,5 @@
+# The aes crate uses the ARMv8 AES instructions only with this cfg; it still
+# checks the CPU at run time and falls back to software where they are missing.
+# On a Cortex-A73 chunk decryption goes from ~57 MB/s to ~650 MB/s.
+[target.'cfg(target_arch = "aarch64")']
+rustflags = ["--cfg", "aes_armv8"]

@@ -26,6 +26,15 @@ aes = "0.8"
 cbc = "0.1"
 ecb = "0.1"
 sha1.workspace = true
-lzma-rs = "0.3"
+# Pure Rust, about twice lzma-rs on an ARM handheld and level with liblzma (examples/chunkbench).
+lzma-rust2 = { version = "0.15", default-features = false, features = ["std", "optimization"] }
 ruzstd = "0.9.1"
-zip = { version = "9", default-features = false, features = ["deflate"] }
+zip = { version = "9", default-features = false, features = ["deflate-flate2-zlib-ng"] }
+
+[[example]]
+name = "chunkbench"
+required-features = ["test-support"]
+
+[dev-dependencies]
+# The encoder, for building LZMA chunks in tests and examples/chunkbench.
+lzma-rust2 = { version = "0.15", default-features = false, features = ["std", "optimization", "encoder"] }

@@ -16,7 +16,7 @@ depot.workspace = true
 reqwest.workspace = true
 sha1.workspace = true
 flate2.workspace = true
-zip = { version = "9", default-features = false, features = ["deflate"] }
+zip = { version = "9", default-features = false, features = ["deflate-flate2-zlib-ng"] }
 futures-util.workspace = true
 tokio = { workspace = true, features = ["net"] }
 axum.workspace = true

@@ -20,6 +20,11 @@ RUN curl -fsSL -o /tmp/zig.tar.xz \
  && rm /tmp/zig.tar.xz
 ENV PATH="/opt/zig:${PATH}"
 
+# cmake builds zlib-ng (flate2's backend) into the static binaries.
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends cmake \
+ && rm -rf /var/lib/apt/lists/*
+
 RUN rustup component add rustfmt clippy llvm-tools-preview \
  && rustup target add x86_64-unknown-linux-musl aarch64-unknown-linux-musl
 

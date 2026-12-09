@@ -13,4 +13,4 @@ axum.workspace = true
 tokio = { workspace = true, features = ["net"] }
 sha1.workspace = true
 rand.workspace = true
-zip = { version = "9", default-features = false, features = ["deflate"] }
+zip = { version = "9", default-features = false, features = ["deflate-flate2-zlib-ng"] }

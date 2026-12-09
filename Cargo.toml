@@ -32,7 +32,8 @@ tokio-tungstenite = { version = "0.30", default-features = false, features = ["c
 # Pure-Rust crypto backend (ring); aws-lc-rs would need a C toolchain + cmake.
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12", "logging"] }
 futures-util = { version = "0.3", default-features = false, features = ["sink", "std"] }
-flate2 = "1"
+# zlib-ng (C, built in statically): the fastest inflate on ARM handhelds.
+flate2 = { version = "1", default-features = false, features = ["zlib-ng"] }
 rsa = "0.9"
 rand = "0.8"
 base64 = "0.22"

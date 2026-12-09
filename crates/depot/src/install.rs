@@ -584,32 +584,46 @@ pub async fn install(
                 }
                 tokio::time::sleep(Duration::from_millis(200)).await;
             }
-            let data = match &w.reuse_from {
-                Some((src, off)) => match read_range(src, *off, w.chunk.size as usize) {
-                    Some(d) if chunk::verify(&d, &w.chunk.sha) => {
-                        reused.fetch_add(d.len() as u64, Ordering::Relaxed);
-                        d
-                    }
-                    _ => {
-                        progress
-                            .download_total
-                            .fetch_add(w.chunk.compressed as u64, Ordering::Relaxed);
-                        download(&cdn, &w, &progress, started).await?
-                    }
-                },
+            let reusable = match &w.reuse_from {
+                Some((src, off)) => {
+                    let (src, off, len, sha) = (
+                        src.clone(),
+                        *off,
+                        w.chunk.size as usize,
+                        w.chunk.sha.clone(),
+                    );
+                    Some(
+                        blocking(move || {
+                            Ok(read_range(&src, off, len).filter(|d| chunk::verify(d, &sha)))
+                        })
+                        .await?,
+                    )
+                }
+                None => None,
+            };
+            let data = match reusable {
+                Some(Some(d)) => {
+                    reused.fetch_add(d.len() as u64, Ordering::Relaxed);
+                    d
+                }
+                Some(None) => {
+                    progress
+                        .download_total
+                        .fetch_add(w.chunk.compressed as u64, Ordering::Relaxed);
+                    download(&cdn, &w, &progress, started).await?
+                }
                 None => download(&cdn, &w, &progress, started).await?,
             };
             let (path, _, _) = &files[w.file];
-            write_at(&part_path(path), w.chunk.offset, &data)?;
+            let len = data.len() as u64;
+            let (part, offset) = (part_path(path), w.chunk.offset);
+            blocking(move || write_at(&part, offset, &data)).await?;
             checkpoint.wrote(w.file, w.index);
-            progress
-                .disk_done
-                .fetch_add(data.len() as u64, Ordering::Relaxed);
-            progress
-                .written
-                .fetch_add(data.len() as u64, Ordering::Relaxed);
+            progress.disk_done.fetch_add(len, Ordering::Relaxed);
+            progress.written.fetch_add(len, Ordering::Relaxed);
             if remaining[w.file].fetch_sub(1, Ordering::AcqRel) == 1 {
-                finish_file(path)?;
+                let path = path.clone();
+                blocking(move || finish_file(&path)).await?;
                 checkpoint.finished(w.file);
                 progress.files_done.fetch_add(1, Ordering::Relaxed);
             }
@@ -764,13 +778,32 @@ impl Checkpoint {
     }
 }
 
+/// Disk and CPU work (decrypting, decompressing, hashing, reads and writes)
+/// on tokio's blocking pool, so the chunks downloading at once are decoded and
+/// written on as many cores: inline in the download stream they all ran on the
+/// one thread polling it (~49 Mbit/s on a Cortex-A53/A73 handheld whose line
+/// gave ~145).
+async fn blocking<T: Send + 'static>(f: impl FnOnce() -> Result<T> + Send + 'static) -> Result<T> {
+    tokio::task::spawn_blocking(f)
+        .await
+        .map_err(|e| Error::Io(std::io::Error::other(e)))?
+}
+
 async fn download(cdn: &Cdn, w: &Work, progress: &Progress, started: Instant) -> Result<Vec<u8>> {
     let mut last = None;
     for _ in 0..3 {
         let raw = cdn.chunk(w.depot, &w.chunk.sha).await?;
         let len = raw.len() as u64;
-        match chunk::decode(&raw, &w.key) {
-            Ok(data) if chunk::verify(&data, &w.chunk.sha) => {
+        let (key, sha) = (w.key.clone(), w.chunk.sha.clone());
+        let decoded = blocking(move || {
+            Ok(chunk::decode(&raw, &key).map(|data| {
+                let ok = chunk::verify(&data, &sha);
+                (data, ok)
+            }))
+        })
+        .await?;
+        match decoded {
+            Ok((data, true)) => {
                 let total = progress.downloaded.fetch_add(len, Ordering::Relaxed) + len;
                 throttle(progress, total, started).await;
                 return Ok(data);

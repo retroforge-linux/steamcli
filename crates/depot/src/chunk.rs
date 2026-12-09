@@ -2,32 +2,12 @@
 
 use crate::{Error, Result, crypto};
 use sha1::{Digest, Sha1};
-use std::io::{Read, Write};
+use std::io::Read;
 
 const MAX_CHUNK_SIZE: usize = 32 * 1024 * 1024;
 const MAX_PREALLOC: usize = 1024 * 1024;
-
-struct BoundedWriter {
-    out: Vec<u8>,
-    limit: usize,
-}
-
-impl Write for BoundedWriter {
-    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
-        if self.out.len().saturating_add(buf.len()) > self.limit {
-            return Err(std::io::Error::new(
-                std::io::ErrorKind::InvalidData,
-                "decompressed chunk exceeds 32 MiB limit",
-            ));
-        }
-        self.out.extend_from_slice(buf);
-        Ok(buf.len())
-    }
-
-    fn flush(&mut self) -> std::io::Result<()> {
-        Ok(())
-    }
-}
+/// What an LZMA chunk's dictionary may take (KiB): a chunk is at most 32 MiB.
+const LZMA_MEM_LIMIT_KB: u32 = 64 * 1024;
 
 pub fn decode(raw: &[u8], key: &[u8]) -> Result<Vec<u8>> {
     let plain = crypto::symmetric_decrypt(raw, key)?;
@@ -64,14 +44,22 @@ fn vzip(data: &[u8]) -> Result<Vec<u8>> {
     stream.extend_from_slice(props);
     stream.extend_from_slice(&size.to_le_bytes());
     stream.extend_from_slice(body);
-    let mut writer = BoundedWriter {
-        out: Vec::with_capacity((size as usize).min(MAX_PREALLOC)),
-        limit: MAX_CHUNK_SIZE,
-    };
-    lzma_rs::lzma_decompress(&mut std::io::Cursor::new(stream), &mut writer)
+    let reader = lzma_rust2::LzmaReader::new_mem_limit(
+        std::io::Cursor::new(stream),
+        LZMA_MEM_LIMIT_KB,
+        None,
+    )
+    .map_err(|e| Error::Format(format!("lzma: {e}")))?;
+    let mut out = Vec::with_capacity((size as usize).min(MAX_PREALLOC));
+    reader
+        .take(MAX_CHUNK_SIZE as u64 + 1)
+        .read_to_end(&mut out)
         .map_err(|e| Error::Format(format!("lzma: {e}")))?;
-    writer.out.truncate(size as usize);
-    Ok(writer.out)
+    if out.len() > MAX_CHUNK_SIZE {
+        return Err(Error::Format("vzip chunk exceeds 32 MiB limit".into()));
+    }
+    out.truncate(size as usize);
+    Ok(out)
 }
 
 /// Valve's zstd wrapper: "VSZa" + u32 crc, then a zstd frame, then a footer.
