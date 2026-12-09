@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.1.6 — 2026-12-09
 
 - `apps list --json` and `apps info --json` give each app's library art as
   URLs on Valve's CDN, in `art`: `portrait` (the library grid's capsule),
