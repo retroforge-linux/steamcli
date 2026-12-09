@@ -180,6 +180,7 @@ pub fn script_logon(cm: &FakeCm, eresult: i32) {
                     eresult: Some(eresult),
                     heartbeat_seconds: Some(9),
                     cell_id: Some(66),
+                    user_country: Some("BE".into()),
                     ..Default::default()
                 },
             ),

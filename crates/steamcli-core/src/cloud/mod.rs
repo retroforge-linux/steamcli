@@ -753,6 +753,7 @@ mod tests {
             frame_runtime: String::new(),
             frame_tso: String::new(),
             tool_mappings: Vec::new(),
+            art: Default::default(),
         };
         assert_eq!(
             pick_os(None, None, &app(&["windows", "linux"])).unwrap(),

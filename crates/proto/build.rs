@@ -19,6 +19,8 @@ const FILES: &[&str] = &[
     "steammessages_contentsystem.steamclient.proto",
     "steammessages_cloud.steamclient.proto",
     "steammessages_shader.steamclient.proto",
+    // Trimmed: StoreBrowse.GetItems only (see the file).
+    "steammessages_storebrowse.steamclient.proto",
 ];
 
 fn main() {

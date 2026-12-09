@@ -28,7 +28,7 @@ steamcli login              # prints a local URL and a QR code
 steamcli login --terminal   # account, password and Steam Guard code in the terminal
 steamcli whoami             # checks the saved login with Steam
 steamcli logout             # forgets the saved login on this computer
-steamcli apps list          # games, applications and demos you own (--all: every type)
+steamcli apps list          # games, applications and demos you own (--all: every type), with their art (--json)
 steamcli apps info 440      # platforms, branches, depots, launch entries, Steam Cloud quota of any app
 steamcli install 440        # download and install (Linux version when there is one)
 steamcli install 440 --os windows --branch beta --language german --no-dlc

@@ -337,6 +337,15 @@ async fn apps_list_all_as_json() {
     assert_eq!(apps[2]["kind"], "dlc");
     assert_eq!(apps[2]["parent"], 440);
     assert!(apps[0].get("parent").is_none());
+    // Every entry has its art, empty where nothing names one (the fake store is not scripted here).
+    let tf2 = &apps[1]["art"];
+    assert!(
+        tf2["portrait"]
+            .as_str()
+            .unwrap()
+            .ends_with("/440/abc123/library_600x900.jpg")
+    );
+    assert_eq!(apps[0]["art"]["portrait"], "");
 }
 
 #[tokio::test]

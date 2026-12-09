@@ -1,5 +1,17 @@
 # Changelog
 
+## Unreleased
+
+- `apps list --json` and `apps info --json` give each app's library art as
+  URLs on Valve's CDN, in `art`: `portrait` (the library grid's capsule),
+  `header`, `hero` and `logo`, each empty when Valve has none. They come from
+  the store (`StoreBrowse.GetItems`, asked in the account's country), which
+  has the portraits Valve made for old games, and from app info
+  (`library_assets_full`, `header_image`), which has the logo and the art of
+  games no longer sold. Steam's client is not needed for a game's art, and
+  newer games' art, kept by Valve in hashed folders, is found. When the
+  store cannot be asked, app info's art is given and the reason logged.
+
 ## 0.1.5 — 2026-12-09
 
 - Downloads are faster on slow ARM CPUs: chunks are decrypted, decompressed

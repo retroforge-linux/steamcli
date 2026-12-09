@@ -2,6 +2,7 @@
 //! and product info (PICS).
 
 pub mod appinfo;
+pub mod art;
 mod pics;
 
 pub use appinfo::AppInfo;
@@ -78,6 +79,7 @@ pub async fn owned_apps(
     let tokens = pics::app_tokens(conn, &ids).await?;
     let mut apps = pics::app_infos(conn, &ids, &tokens).await?.apps;
     apps.retain(|a| filter.keeps(a));
+    art::add_store_art(conn, &session.country, &mut apps).await;
     apps.sort_by_cached_key(|a| (a.name.to_lowercase(), a.app_id));
     Ok(apps)
 }
@@ -91,5 +93,12 @@ pub async fn app_info(session: &Session, app_id: u32) -> Result<Option<AppInfo>>
     if fetched.unreadable.contains(&app_id) {
         return Err(Error::AppInfoUnreadable(app_id));
     }
-    Ok(fetched.apps.into_iter().find(|a| a.app_id == app_id))
+    let mut app: Vec<AppInfo> = fetched
+        .apps
+        .into_iter()
+        .filter(|a| a.app_id == app_id)
+        .take(1)
+        .collect();
+    art::add_store_art(conn, &session.country, &mut app).await;
+    Ok(app.pop())
 }

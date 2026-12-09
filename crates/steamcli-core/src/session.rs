@@ -136,6 +136,9 @@ pub struct Session {
     pub account_name: String,
     /// Steam's guess at our region; picks nearby content servers.
     pub cell_id: u32,
+    /// The account's country (ISO 3166-1 alpha-2, e.g. "BE"): the logon's `user_country`, else the
+    /// country of the IP it came from; empty when Steam names neither. The store answers for it.
+    pub country: String,
     heartbeat: JoinHandle<()>,
     /// Messages worth keeping that arrived while logon waited for its answer.
     early: Vec<Packet>,
@@ -177,6 +180,7 @@ impl Session {
             steam_id,
             account_name: creds.account_name.clone(),
             cell_id: resp.cell_id(),
+            country: logon_country(&resp),
             heartbeat,
             early,
         })
@@ -214,6 +218,16 @@ impl Drop for Session {
     fn drop(&mut self) {
         self.heartbeat.abort();
     }
+}
+
+/// The account's country from a logon response: `user_country`, else `ip_country_code`, upper case.
+fn logon_country(resp: &CMsgClientLogonResponse) -> String {
+    [resp.user_country(), resp.ip_country_code()]
+        .into_iter()
+        .map(str::trim)
+        .find(|c| !c.is_empty())
+        .unwrap_or_default()
+        .to_ascii_uppercase()
 }
 
 fn logon_message(creds: &Credentials) -> CMsgClientLogon {
@@ -294,6 +308,18 @@ fn logon_id() -> u32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn country_is_the_accounts_else_the_ips() {
+        let resp = |user: Option<&str>, ip: Option<&str>| CMsgClientLogonResponse {
+            user_country: user.map(String::from),
+            ip_country_code: ip.map(String::from),
+            ..Default::default()
+        };
+        assert_eq!(logon_country(&resp(Some("be"), Some("NL"))), "BE");
+        assert_eq!(logon_country(&resp(Some(" "), Some("nl"))), "NL");
+        assert_eq!(logon_country(&resp(None, None)), "");
+    }
 
     #[test]
     fn custom_cm_url_must_be_tls_unless_local() {

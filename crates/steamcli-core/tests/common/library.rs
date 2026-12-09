@@ -17,6 +17,8 @@ use sha1::{Digest, Sha1};
 use std::io::Write;
 
 pub const PACKAGE_TOKEN: u64 = 7;
+/// Where the fake store's and app info's art is.
+pub const ART: &str = "https://shared.akamai.steamstatic.com/store_item_assets/steam/apps/";
 pub const HALF_LIFE_TOKEN: u64 = 1234;
 
 pub fn license_list() -> CMsgClientLicenseList {
@@ -44,7 +46,11 @@ fn app_text(id: u32) -> Option<String> {
         440 => (
             "Team Fortress 2",
             "Game",
-            r#""oslist" "windows,linux" } "config" { "installdir" "Team Fortress 2" }
+            r#""oslist" "windows,linux"
+               "header_image" { "english" "header.jpg" }
+               "library_assets_full" { "library_capsule" { "image" { "english" "abc123/library_600x900.jpg" } }
+                                       "library_logo" { "image" { "english" "def456/logo.png" } } } }
+               "config" { "installdir" "Team Fortress 2" }
                "depots" { "441" { "config" { "oslist" "linux" } "manifests" { "public" { "gid" "11" "size" "2048" } } }
                "branches" { "public" { "buildid" "100" "timeupdated" "1700000000" } } }
                "ufs" { "quota" "1000" "maxnumfiles" "10" "#,
@@ -194,4 +200,48 @@ fn script_tokens(cm: &FakeCm) {
             },
         )]
     });
+}
+
+/// The store, as Steam's answers `StoreBrowse.GetItems`: Half-Life (70) is sold, with the portrait
+/// Valve made for old games; TF2 (440) with a header; every other app is not sold. The countries
+/// asked for go into `countries`.
+pub fn script_store(cm: &FakeCm) -> std::sync::Arc<std::sync::Mutex<Vec<String>>> {
+    let countries = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let seen = countries.clone();
+    cm.on_method(
+        "StoreBrowse.GetItems#1",
+        move |req: CStoreBrowseGetItemsRequest| {
+            let country = req.context.as_ref().map(|c| c.country_code().to_string());
+            seen.lock().unwrap().push(country.unwrap_or_default());
+            let item = |id: u32| {
+                let assets = |capsule: &str| store_item::Assets {
+                    asset_url_format: Some(format!("steam/apps/{id}/${{FILENAME}}?t=9")),
+                    library_capsule: Some(capsule.into()).filter(|c: &String| !c.is_empty()),
+                    header: Some("store_header.jpg".into()),
+                    ..Default::default()
+                };
+                match id {
+                    70 => StoreItem {
+                        appid: Some(70),
+                        assets_without_overrides: Some(assets("portrait.png")),
+                        ..Default::default()
+                    },
+                    440 => StoreItem {
+                        appid: Some(440),
+                        assets: Some(assets("")),
+                        ..Default::default()
+                    },
+                    _ => StoreItem {
+                        id: Some(id),
+                        success: Some(15),
+                        ..Default::default()
+                    },
+                }
+            };
+            Ok(CStoreBrowseGetItemsResponse {
+                store_items: req.ids.iter().map(|i| item(i.appid())).collect(),
+            })
+        },
+    );
+    countries
 }

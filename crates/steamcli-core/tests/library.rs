@@ -3,7 +3,7 @@
 
 mod common;
 
-use common::library::{PACKAGE_TOKEN, script_library};
+use common::library::{ART, PACKAGE_TOKEN, script_library, script_store};
 use common::{STEAM_ID, script_logon};
 use fakecm::{FakeCm, Reply};
 use net::emsg;
@@ -32,6 +32,60 @@ fn creds() -> Credentials {
 
 fn names(apps: &[library::AppInfo]) -> Vec<&str> {
     apps.iter().map(|a| a.name.as_str()).collect()
+}
+
+/// The store's art over app info's: Half-Life's portrait is the store's `portrait.png`, TF2 keeps
+/// app info's hashed portrait and logo under the store's header; the store is asked in the
+/// logon's country.
+#[tokio::test]
+async fn lists_each_games_art_from_the_store_and_app_info() {
+    let (cm, mut session) = logged_on().await;
+    let countries = script_store(&cm);
+    let licenses = library::licenses(&mut session).await.unwrap();
+
+    let apps = library::owned_apps(&session, &licenses, ListFilter::default())
+        .await
+        .unwrap();
+
+    let (half_life, tf2, tiny) = (&apps[0].art, &apps[1].art, &apps[2].art);
+    assert_eq!(half_life.portrait, format!("{ART}70/portrait.png?t=9"));
+    assert_eq!(half_life.header, format!("{ART}70/store_header.jpg?t=9"));
+    assert_eq!(tf2.portrait, format!("{ART}440/abc123/library_600x900.jpg"));
+    assert_eq!(tf2.header, format!("{ART}440/store_header.jpg?t=9"));
+    assert_eq!(tf2.logo, format!("{ART}440/def456/logo.png"));
+    assert_eq!(*tiny, Default::default());
+    assert_eq!(*countries.lock().unwrap(), vec!["BE"]);
+    assert_eq!(session.country, "BE");
+}
+
+/// A store that does not answer costs the art it would have given, not the listing.
+#[tokio::test]
+async fn lists_app_infos_art_when_the_store_fails() {
+    let (cm, mut session) = logged_on().await;
+    let licenses = library::licenses(&mut session).await.unwrap();
+
+    let apps = library::owned_apps(&session, &licenses, ListFilter::default())
+        .await
+        .unwrap();
+
+    assert_eq!(
+        names(&apps),
+        vec!["Half-Life", "Team Fortress 2", "Tiny Game"]
+    );
+    assert_eq!(apps[0].art, Default::default());
+    assert_eq!(apps[1].art.header, format!("{ART}440/header.jpg"));
+    assert_eq!(cm.calls("StoreBrowse.GetItems#1"), 1);
+}
+
+/// One app's details carry its art too.
+#[tokio::test]
+async fn app_info_has_the_stores_art() {
+    let (cm, session) = logged_on().await;
+    script_store(&cm);
+
+    let app = library::app_info(&session, 70).await.unwrap().unwrap();
+
+    assert_eq!(app.art.portrait, format!("{ART}70/portrait.png?t=9"));
 }
 
 /// Expired licenses (package 300) are left out.

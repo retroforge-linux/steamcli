@@ -1,0 +1,55 @@
+// Trimmed from SteamTracking/Protobufs, steam/steammessages_storebrowse.steamclient.proto at
+// 38cf69cbc5b28a14fbaa49fc0edb0721e4d0b086: only what `StoreBrowse.GetItems#1` needs for a
+// game's art. Field numbers are upstream's; the fields left out are skipped when decoding.
+
+message StoreItemID {
+	optional uint32 appid = 1;
+	optional uint32 packageid = 2;
+	optional uint32 bundleid = 3;
+}
+
+message StoreBrowseContext {
+	optional string language = 1;
+	optional int32 elanguage = 2;
+	optional string country_code = 3;
+}
+
+message StoreBrowseItemDataRequest {
+	optional bool include_assets = 1;
+	optional bool include_assets_without_overrides = 15;
+	optional bool include_best_purchase_option = 19 [default = true];
+}
+
+message CStoreBrowse_GetItems_Request {
+	repeated .StoreItemID ids = 1;
+	optional .StoreBrowseContext context = 2;
+	optional .StoreBrowseItemDataRequest data_request = 3;
+}
+
+message StoreItem {
+	message Assets {
+		optional string asset_url_format = 1;
+		optional string main_capsule = 2;
+		optional string small_capsule = 3;
+		optional string header = 4;
+		optional string hero_capsule = 7;
+		optional string library_capsule = 9;
+		optional string library_capsule_2x = 10;
+		optional string library_hero = 11;
+		optional string library_hero_2x = 12;
+		optional uint32 last_modified = 21;
+	}
+
+	optional uint32 id = 2;
+	optional uint32 success = 3;
+	optional bool visible = 4;
+	optional bool unvailable_for_country_restriction = 5;
+	optional string name = 6;
+	optional uint32 appid = 9;
+	optional .StoreItem.Assets assets = 30;
+	optional .StoreItem.Assets assets_without_overrides = 60;
+}
+
+message CStoreBrowse_GetItems_Response {
+	repeated .StoreItem store_items = 1;
+}

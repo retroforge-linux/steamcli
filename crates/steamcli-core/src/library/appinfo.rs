@@ -2,6 +2,7 @@
 //! platforms, depots, branches and Steam Cloud rules.
 //! Ported from SteamInRust's `client/src/pics.rs`.
 
+use super::art::{self, Art};
 use serde::Serialize;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -35,6 +36,9 @@ pub struct AppInfo {
     /// games Valve itself maps to a tool. Empty for every other app.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub tool_mappings: Vec<ToolMapping>,
+    /// URLs of the game's library art (portrait, header, hero, logo): app info's, with the store's
+    /// over it where steamcli asked the store (see [`art`]).
+    pub art: Art,
 }
 
 /// One entry of a tool list's `extended/app_mappings`: Valve runs `app_id` with `tool` on `platform`.
@@ -171,6 +175,7 @@ pub fn parse(app_id: u32, text: &str) -> Option<AppInfo> {
         frame_runtime: recommended_runtime(common, "steam_frame_compatibility"),
         frame_tso: frame_tso(common),
         tool_mappings: parse_tool_mappings(info),
+        art: art::from_app_info(app_id, common),
     })
 }
 

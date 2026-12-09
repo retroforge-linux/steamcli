@@ -180,6 +180,7 @@ mod tests {
             frame_runtime: String::new(),
             frame_tso: String::new(),
             tool_mappings: Vec::new(),
+            art: Default::default(),
         }
     }
 

@@ -5,7 +5,7 @@ use crate::cli::{AppsCommand, InfoArgs, ListArgs};
 use crate::format::{self, clean};
 use serde::Serialize;
 use std::fmt::Write;
-use steamcli_core::library::{self, AppInfo, ListFilter, appinfo::Depot};
+use steamcli_core::library::{self, AppInfo, ListFilter, appinfo::Depot, art::Art};
 
 /// Longest name shown in full in the list.
 const MAX_NAME_WIDTH: usize = 48;
@@ -26,6 +26,7 @@ struct Listed<'a> {
     os_list: &'a [String],
     #[serde(skip_serializing_if = "Option::is_none")]
     parent: Option<u32>,
+    art: &'a Art,
 }
 
 async fn list(args: &ListArgs, out: Output) -> anyhow::Result<()> {
@@ -42,6 +43,7 @@ async fn list(args: &ListArgs, out: Output) -> anyhow::Result<()> {
             kind: &a.kind,
             os_list: &a.os_list,
             parent: a.parent,
+            art: &a.art,
         })
         .collect();
     out.result(&json, &list_table(&apps, args.all))
