@@ -3,7 +3,9 @@ steamcli includes code from SteamInRust
 Copyright (c) 2026 SteamInRust contributors. See LICENSE-SteamInRust.
 
 Crates derived from it: crates/vdf, crates/proto, crates/net, crates/auth,
-crates/depot.
+crates/depot, crates/steamclient (SteamInRust 19905be: built as the Linux
+steamclient.so for aarch64, x86_64 and i686; 32-bit Linux uses the Itanium/SysV
+conventions, not Windows' thiscall).
 
 The .proto files in crates/proto/protos come from
 https://github.com/SteamTracking/Protobufs, which carries no license of its

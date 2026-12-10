@@ -11,6 +11,9 @@ ignore = [
     # rsa "Marvin": timing side channel in *private-key* decryption. auth only
     # encrypts the password with Steam's *public* key; no fixed rsa exists.
     { id = "RUSTSEC-2023-0071", reason = "public-key encryption only (auth crate)" },
+    # curve25519-dalek AVX-512 backend: 4.1.3 has it only on nightly (stable builds here); the fix is
+    # 5.1.0, behind ed25519/x25519-dalek 3. steamclient's networking certificates and key exchange.
+    { id = "RUSTSEC-2026-0620", reason = "AVX-512 backend only, nightly-only in 4.1.3 (steamclient crate)" },
 ]
 
 [licenses]

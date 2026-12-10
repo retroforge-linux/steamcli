@@ -8,7 +8,8 @@ ARG RUST_VERSION=1.100.1
 
 FROM rust:${RUST_VERSION}-bookworm AS toolchain
 
-# Zig is the cross linker for cargo-zigbuild (static musl, x86_64 + aarch64).
+# Zig is the cross linker for cargo-zigbuild: static musl steamcli (x86_64 + aarch64), and the
+# steamclient.so games load, against glibc 2.17 (aarch64 for Proton, x86_64 + i686 for Linux games).
 # The image itself is built for x86_64 hosts (CI runners, dev machine).
 ARG ZIG_VERSION=0.17.1
 ARG ZIG_SHA256=3581863e3cbcfd0fce0efc682ce7e9e93da96668a977791d356a26d2a7e9b17a
@@ -26,7 +27,8 @@ RUN apt-get update \
  && rm -rf /var/lib/apt/lists/*
 
 RUN rustup component add rustfmt clippy llvm-tools-preview \
- && rustup target add x86_64-unknown-linux-musl aarch64-unknown-linux-musl
+ && rustup target add x86_64-unknown-linux-musl aarch64-unknown-linux-musl \
+        aarch64-unknown-linux-gnu x86_64-unknown-linux-gnu i686-unknown-linux-gnu
 
 RUN cargo install --locked \
         cargo-zigbuild@0.24.1 \
