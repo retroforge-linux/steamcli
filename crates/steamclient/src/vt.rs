@@ -62,11 +62,28 @@ const CLIENT017: &[&str] = &[
     "GetISteamParentalSettings",
 ];
 
+/// ISteamController before its versions were numbered (SDK 1.31–1.33,
+/// 2014–15), from the SDK header. Braid's steam_api asks for it and gives
+/// up on SteamAPI_Init when it is missing ("Steam is Required"). Its own
+/// kind, so no ISteamInput method (other arguments) is wired to it: every
+/// slot answers 0 (false, no controller).
+const CONTROLLER_UNNUMBERED: &[&str] = &[
+    "Init",
+    "Shutdown",
+    "RunFrame",
+    "GetControllerState",
+    "TriggerHapticPulse",
+    "SetOverrideMode",
+];
+
 /// Interface name and slot list for a version string, falling back to the
 /// nearest known version of the same interface.
 pub fn layout(version: &str) -> Option<(&'static str, &'static [&'static str])> {
     if let Some(&(_, kind, methods)) = LAYOUTS.iter().find(|(v, _, _)| *v == version) {
         return Some((kind, methods));
+    }
+    if version == "STEAMCONTROLLER_INTERFACE_VERSION" {
+        return Some(("ISteamController (unnumbered)", CONTROLLER_UNNUMBERED));
     }
     let (prefix, num) = split_version(version);
     if prefix == "SteamClient" && num <= 17 {
@@ -522,6 +539,10 @@ mod tests {
         assert_eq!(layout("SteamUser020").unwrap().1[2], "GetSteamID");
         assert_eq!(layout("SteamFriends015").unwrap().0, "ISteamFriends");
         assert_eq!(layout("SteamClient017").unwrap().1.len(), CLIENT017.len());
+        // Braid's 2015 steam_api: the controller interface had no number yet.
+        let (kind, slots) = layout("STEAMCONTROLLER_INTERFACE_VERSION").unwrap();
+        assert_eq!((kind, slots.len()), ("ISteamController (unnumbered)", 6));
+        assert!(slots.iter().all(|m| crate::ifaces::imp(kind, m).is_none()));
         assert!(layout("NotAnInterface001").is_none());
     }
 
