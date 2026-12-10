@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.1.7 — 2026-12-09
 
 - `steamcli game run <appid> -- <command>` runs a game with steamcli answering
   its Steam calls, without Steam's client: achievements and stats, friends,
