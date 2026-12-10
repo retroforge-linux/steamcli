@@ -15,8 +15,10 @@ IMAGE        ?= steamcli-toolchain
 CARGO_VOLUME ?= steamcli-cargo
 # Line coverage gate (project rule: 80%).
 COV_MIN      ?= 80
-# Generated protobuf code, the CLI entry point and test-only crates aren't counted.
-COV_IGNORE   ?= (crates/proto/|crates/fakecm/|crates/fakecdn/|crates/fakecloud/|apps/steamcli/src/main.rs)
+# Generated protobuf code, the CLI entry point and test-only crates aren't counted, nor
+# SteamInRust's code kept as it came: the steamclient library (C ABI for games) and the
+# game host's Steam calls (which need Steam itself); gamehost's own parts count.
+COV_IGNORE   ?= (crates/proto/|crates/fakecm/|crates/fakecdn/|crates/fakecloud/|apps/steamcli/src/main.rs|crates/steamclient/|crates/gamehost/src/(steam|ugc|workshop|inventory|input_config|servers|gameserver)\.rs)
 # CPUs of the release binaries (each <arch>-unknown-linux-musl).
 ARCHES       ?= x86_64 aarch64
 VERSION      := $(shell sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n 1)
