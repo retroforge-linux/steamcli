@@ -235,14 +235,57 @@ async fn fetch_remote(
     r: Remote,
     allow_local_http: bool,
 ) -> (u32, Option<AppInfo>) {
-    let Some(url) = app_info_url(&r, allow_local_http) else {
+    let id = r.id;
+    let text = fetch_text(http, &r, allow_local_http).await;
+    (id, text.and_then(|t| appinfo::parse(id, &t)))
+}
+
+/// One app's whole app info as Steam's text KeyValues (`"appinfo" { ... }`), inline or over
+/// HTTP, checked against its SHA-1. For callers that need fields [`AppInfo`] leaves out (a
+/// running game's controller configurations). `None` when Steam doesn't know the app.
+pub async fn app_info_text(conn: &Connection, app_id: u32) -> Result<Option<String>> {
+    let tokens = app_tokens(conn, &[app_id]).await?;
+    // One app: no batching stream (its borrowed futures aren't Send in a spawned task).
+    let req = CMsgClientPicsProductInfoRequest {
+        apps: vec![AppRequest {
+            appid: Some(app_id),
+            access_token: tokens.get(&app_id).copied(),
+            only_public_obsolete: None,
+        }],
+        ..Default::default()
+    };
+    for resp in product_info(conn, &req).await? {
+        let host = resp.http_host.filter(|h| !h.is_empty());
+        let Some(app) = resp.apps.into_iter().find(|a| a.appid() == app_id) else {
+            continue;
+        };
+        if let Some(buf) = app.buffer.filter(|b| !b.is_empty()) {
+            return Ok(Some(String::from_utf8_lossy(&buf).into_owned()));
+        }
+        let (Some(host), Some(sha)) = (host, app.sha) else {
+            return Ok(None);
+        };
+        let allow_local_http = conn.endpoint().starts_with("ws://");
+        let remote = Remote {
+            id: app_id,
+            host,
+            sha,
+        };
+        return Ok(fetch_text(&http_client()?, &remote, allow_local_http).await);
+    }
+    Ok(None)
+}
+
+/// Download and verify one app's remote app info text.
+async fn fetch_text(http: &reqwest::Client, r: &Remote, allow_local_http: bool) -> Option<String> {
+    let Some(url) = app_info_url(r, allow_local_http) else {
         tracing::warn!(
             code = "app_info_unavailable",
             "app {}: refusing app info location {:?}",
             r.id,
             r.host
         );
-        return (r.id, None);
+        return None;
     };
     let bytes = match download(http, &url).await {
         Ok(b) => b,
@@ -252,7 +295,7 @@ async fn fetch_remote(
                 "app {}: cannot fetch app info: {e}",
                 r.id
             );
-            return (r.id, None);
+            return None;
         }
     };
     let Some(text) = decode_and_verify(&bytes, &r.sha) else {
@@ -261,9 +304,9 @@ async fn fetch_remote(
             "app {}: app info failed its checksum",
             r.id
         );
-        return (r.id, None);
+        return None;
     };
-    (r.id, appinfo::parse(r.id, &text))
+    Some(text)
 }
 
 /// `https://<host>/appinfo/<id>/sha/<sha>.txt.gz`. Hosts on this machine or

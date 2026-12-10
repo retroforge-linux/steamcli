@@ -67,6 +67,15 @@ build: $(IMAGE_DEP)
 		$(foreach a,$(ARCHES),--target $(a)-unknown-linux-musl)
 	mkdir -p dist
 	$(foreach a,$(ARCHES),cp target/$(a)-unknown-linux-musl/release/steamcli dist/steamcli-$(a)-linux-musl;)
+	# The steamclient.so games load (`steamcli game run`), against glibc 2.17 like
+	# Steam's runtimes; each named for the ~/.steam/sdk* folder it is loaded from:
+	# sdkarm64 (Proton ARM64), sdk64 and sdk32 (x86 Linux games and Proton x86).
+	$(DOCKER_RUN) cargo zigbuild --release --locked -p steamclient \
+		--target aarch64-unknown-linux-gnu.2.17 --target x86_64-unknown-linux-gnu.2.17 \
+		--target i686-unknown-linux-gnu.2.17
+	cp target/aarch64-unknown-linux-gnu/release/libsteamclient.so dist/steamclient-sdkarm64.so
+	cp target/x86_64-unknown-linux-gnu/release/libsteamclient.so dist/steamclient-sdk64.so
+	cp target/i686-unknown-linux-gnu/release/libsteamclient.so dist/steamclient-sdk32.so
 
 # On the host (tar, sha256sum): the binaries from `make build`, or from
 # CI artifacts put in dist/. Archives are reproducible (sorted, fixed

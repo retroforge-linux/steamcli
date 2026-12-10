@@ -1,5 +1,16 @@
 # Changelog
 
+## Unreleased
+
+- `steamcli game run <appid> -- <command>` runs a game with steamcli answering
+  its Steam calls, without Steam's client: achievements and stats, friends,
+  rich presence, lobbies and P2P, leaderboards, auth tickets, Workshop,
+  inventory, the server browser and game servers. The game loads steamcli's
+  `steamclient.so` (SteamInRust's, built for Linux), which the release
+  archives carry for Proton ARM64 and for 64- and 32-bit x86 games. Steam
+  shows the game as played. Without a connection the game starts as the saved
+  account; its stats and time played are sent the next time online.
+
 ## 0.1.6 — 2026-12-09
 
 - `apps list --json` and `apps info --json` give each app's library art as

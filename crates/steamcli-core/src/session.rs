@@ -139,6 +139,9 @@ pub struct Session {
     /// The account's country (ISO 3166-1 alpha-2, e.g. "BE"): the logon's `user_country`, else the
     /// country of the IP it came from; empty when Steam names neither. The store answers for it.
     pub country: String,
+    /// Our public IPv4 address as Steam saw the logon (host byte order; 0 when Steam sent none).
+    /// Game auth tickets carry it.
+    pub public_ip: u32,
     heartbeat: JoinHandle<()>,
     /// Messages worth keeping that arrived while logon waited for its answer.
     early: Vec<Packet>,
@@ -181,6 +184,7 @@ impl Session {
             account_name: creds.account_name.clone(),
             cell_id: resp.cell_id(),
             country: logon_country(&resp),
+            public_ip: logon_public_ip(&resp),
             heartbeat,
             early,
         })
@@ -196,6 +200,15 @@ impl Session {
             return Ok(self.early.remove(i));
         }
         wait_keeping(&mut self.events, want, &mut Vec::new()).await
+    }
+
+    /// The next unsolicited message of any type, oldest first; `None` once the connection is
+    /// gone. For a long-lived session that follows everything Steam sends (a running game).
+    pub async fn next_message(&mut self) -> Option<Packet> {
+        if !self.early.is_empty() {
+            return Some(self.early.remove(0));
+        }
+        self.events.recv().await
     }
 
     /// Tell Steam we're leaving and wait until the message is on the wire
@@ -228,6 +241,13 @@ fn logon_country(resp: &CMsgClientLogonResponse) -> String {
         .find(|c| !c.is_empty())
         .unwrap_or_default()
         .to_ascii_uppercase()
+}
+
+fn logon_public_ip(resp: &CMsgClientLogonResponse) -> u32 {
+    match resp.public_ip.as_ref().and_then(|a| a.ip.as_ref()) {
+        Some(c_msg_ip_address::Ip::V4(v4)) => *v4,
+        _ => resp.deprecated_public_ip(),
+    }
 }
 
 fn logon_message(creds: &Credentials) -> CMsgClientLogon {

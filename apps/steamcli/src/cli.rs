@@ -51,6 +51,10 @@ pub enum Command {
     /// Steam's shader pre-cache (Vulkan pipeline caches) for a game.
     #[command(subcommand)]
     Shaders(ShadersCommand),
+    /// Run a game with steamcli answering its Steam calls (achievements, stats,
+    /// friends, lobbies…) through steamcli's steamclient.so.
+    #[command(subcommand)]
+    Game(GameCommand),
 }
 
 #[derive(Debug, Subcommand)]
@@ -59,6 +63,28 @@ pub enum ShadersCommand {
     /// steamapps/shadercache/<appid>: the bucket every GPU shares, and the
     /// bucket of each engine the game has recorded pipelines for.
     Fetch(AppArg),
+}
+
+#[derive(Debug, Subcommand)]
+pub enum GameCommand {
+    /// Start a game's command and answer its Steam calls until it exits; exits with the
+    /// game's code. Without Steam the game still starts: stats and play time are kept and
+    /// sent later.
+    Run(GameRunArgs),
+}
+
+#[derive(Debug, Args)]
+pub struct GameRunArgs {
+    pub app_id: u32,
+    /// The game's folder. Default: where the library has it installed.
+    #[arg(long, value_name = "PATH")]
+    pub install_dir: Option<std::path::PathBuf>,
+    /// Start without signing in to Steam (Steam's offline mode).
+    #[arg(long)]
+    pub offline: bool,
+    /// The game's command line, after `--`.
+    #[arg(last = true, required = true, value_name = "COMMAND")]
+    pub command: Vec<std::ffi::OsString>,
 }
 
 #[derive(Debug, Subcommand)]

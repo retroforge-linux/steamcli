@@ -21,7 +21,22 @@ const FILES: &[&str] = &[
     "steammessages_shader.steamclient.proto",
     // Trimmed: StoreBrowse.GetItems only (see the file).
     "steammessages_storebrowse.steamclient.proto",
+    // A running game's Steam calls (crates/gamehost): friends and their status,
+    // game invites, achievement percentages and playtime, Workshop items,
+    // inventory, the game server browser and game servers.
+    "steammessages_clientserver_friends.proto",
+    "steammessages_friendmessages.steamclient.proto",
+    "steammessages_player.steamclient.proto",
+    "steammessages_publishedfile.steamclient.proto",
+    "steammessages_inventory.steamclient.proto",
+    "steammessages_clientserver_gameservers.proto",
+    "steammessages_gameservers.steamclient.proto",
 ];
+
+/// The web UI's shared messages (./protos/webui, from SteamTracking's `webui/`):
+/// lobbies (`CMsgClientMMS*`) and P2P rendezvous for running games. A separate
+/// module because they redefine some client types.
+const WEBUI: &[&str] = &["common.proto"];
 
 fn main() {
     println!("cargo:rerun-if-changed=protos");
@@ -29,4 +44,12 @@ fn main() {
     prost_build::Config::new()
         .compile_fds(fds)
         .expect("generate rust from protos");
+
+    let out = std::path::PathBuf::from(std::env::var("OUT_DIR").expect("OUT_DIR")).join("webui");
+    std::fs::create_dir_all(&out).expect("webui out dir");
+    let fds = protox::compile(WEBUI, ["protos/webui"]).expect("compile webui protos");
+    prost_build::Config::new()
+        .out_dir(&out)
+        .compile_fds(fds)
+        .expect("generate webui protos");
 }

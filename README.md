@@ -42,6 +42,7 @@ steamcli cloud sync 440     # sync saves both ways: before and after playing
 steamcli cloud sync 440 --prefer remote   # settle files changed on both sides
 steamcli cloud delete 440 '%GameInstall%save.dat'   # delete files in the Cloud and here (asks; --all, --yes)
 steamcli shaders fetch 440  # Steam's shader pre-cache into steamapps/shadercache/440
+steamcli game run 480 -- ./game   # run a game; steamcli answers its Steam calls
 ```
 
 `login` serves a page on `http://127.0.0.1:<port>/<random token>/` with a QR
@@ -108,6 +109,30 @@ and encrypted Cloud files are not supported. The record of the last sync is
 
 `logout` only forgets the token locally; to revoke it, use "Deauthorize all
 other devices" in Steam's Steam Guard settings.
+
+## Running a game without Steam's client
+
+`steamcli game run <appid> [--install-dir DIR] [--offline] -- <command…>` starts
+the command and answers the game's Steam calls until it exits, with the game's
+exit code: achievements and stats, friends and their status, rich presence,
+lobbies and P2P, leaderboards, auth tickets, Workshop, inventory, the server
+browser and game servers. Steam shows the game as played and counts its time.
+
+The game finds steamcli through `steamclient.so`, which the release archives
+carry under `steamclient/<sdk>/`. Link each where its loader looks:
+
+| Archive folder | Link as | Loaded by |
+|---|---|---|
+| `steamclient/sdkarm64` | `~/.steam/sdkarm64/steamclient.so` | Proton ARM64 (lsteamclient) |
+| `steamclient/sdk64` | `~/.steam/sdk64/steamclient.so` | 64-bit Linux games, Proton x86_64 |
+| `steamclient/sdk32` | `~/.steam/sdk32/steamclient.so` | 32-bit Linux games |
+
+The library talks to steamcli over a private socket named in
+`STEAMINRUST_IPC`, which `game run` sets. A game run without that variable
+gets no Steam. Without a connection (or with `--offline`) the game still
+starts as the saved account: stats come from the last time online, and new
+ones and the time played are kept in `<config>/offline/` and sent once a later
+run reaches Steam.
 
 ## JSON output (for frontends)
 
@@ -224,6 +249,8 @@ publishes the archives, `SHA256SUMS` and build provenance.
 |---|---|
 | `apps/steamcli` | The CLI |
 | `crates/steamcli-core` | Session, library, installs, Cloud sync |
+| `crates/steamclient` | The `steamclient.so` games load (`game run`) |
+| `crates/gamehost` | What answers it: the socket and the game's Steam calls |
 | `crates/net` | WebSocket connection to Steam's CM servers |
 | `crates/auth` | Login: password + Steam Guard, QR code |
 | `crates/depot` | Content download: CDN, manifests, chunks, resume |

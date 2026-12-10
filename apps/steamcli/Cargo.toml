@@ -9,8 +9,9 @@ publish = false
 
 [dependencies]
 steamcli-core.workspace = true
+gamehost.workspace = true
 depot.workspace = true
-tokio = { workspace = true, features = ["signal"] }
+tokio = { workspace = true, features = ["signal", "process"] }
 clap.workspace = true
 anyhow.workspace = true
 serde.workspace = true

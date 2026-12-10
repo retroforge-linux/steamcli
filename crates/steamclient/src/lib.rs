@@ -49,7 +49,7 @@ mod gns;
 mod ifaces;
 mod input;
 mod inventory;
-mod ipc;
+pub mod ipc;
 mod jingle;
 pub mod launcher;
 mod lobby;

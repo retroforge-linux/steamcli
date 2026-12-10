@@ -1,0 +1,32 @@
+[package]
+name = "gamehost"
+description = "What answers a running game's steamclient.so: the socket, and the game's Steam requests over steamcli's signed-in connection"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+net.workspace = true
+proto.workspace = true
+vdf.workspace = true
+depot.workspace = true
+steamcli-core.workspace = true
+tokio = { workspace = true, features = ["net", "io-util", "process", "time", "sync", "macros", "rt", "signal"] }
+prost.workspace = true
+image.workspace = true
+reqwest.workspace = true
+flate2.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tracing.workspace = true
+futures-util.workspace = true
+rand.workspace = true
+sha1.workspace = true
+libc = "0.2"
+
+[dev-dependencies]
+# The library's own client side, for the socket tests.
+steamclient = { path = "../steamclient" }
+fakecm.workspace = true
+tempfile.workspace = true

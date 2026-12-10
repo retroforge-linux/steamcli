@@ -44,6 +44,19 @@ async fn main() {
             .and_then(|l| commands::install::installed(l, out)),
         Command::Cloud(cmd) => with_library(&cli, |l| commands::cloud::run(cmd, l, out)).await,
         Command::Shaders(cmd) => with_library(&cli, |l| commands::shaders::run(cmd, l, out)).await,
+        Command::Game(cli::GameCommand::Run(args)) => {
+            match commands::install::open_library(cli.library.clone()) {
+                // The game's exit code is ours.
+                Ok(l) => match commands::game::run(args, l, out).await {
+                    Ok(code) => {
+                        let _ = std::io::stdout().flush();
+                        std::process::exit(code);
+                    }
+                    Err(e) => Err(e),
+                },
+                Err(e) => Err(e),
+            }
+        }
     };
     let code = match result {
         Ok(()) => 0,
@@ -104,6 +117,8 @@ fn handles_interrupts(command: &Command) -> bool {
             | Command::Update(cli::UpdateArgs { check: false, .. })
             | Command::Verify(_)
             | Command::Shaders(_)
+            // Signals go to the game; steamcli ends with it.
+            | Command::Game(_)
     )
 }
 
@@ -145,6 +160,7 @@ fn command_name(command: &Command) -> &'static str {
         Command::Cloud(cli::CloudCommand::Sync(_)) => "cloud sync",
         Command::Cloud(cli::CloudCommand::Delete(_)) => "cloud delete",
         Command::Shaders(cli::ShadersCommand::Fetch(_)) => "shaders fetch",
+        Command::Game(cli::GameCommand::Run(_)) => "game run",
     }
 }
 

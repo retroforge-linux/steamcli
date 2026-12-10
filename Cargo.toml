@@ -20,6 +20,7 @@ auth = { path = "crates/auth" }
 vdf = { path = "crates/vdf" }
 depot = { path = "crates/depot" }
 steamcli-core = { path = "crates/steamcli-core" }
+gamehost = { path = "crates/gamehost" }
 
 # Protocol
 prost = "0.14"

@@ -6,6 +6,7 @@ pub mod art;
 mod pics;
 
 pub use appinfo::AppInfo;
+pub use pics::app_info_text;
 
 use crate::{Error, Result, Session};
 use net::{emsg, eresult};

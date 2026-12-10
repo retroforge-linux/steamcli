@@ -8,7 +8,7 @@
 
 pub mod acf;
 pub mod check;
-pub(crate) mod content;
+pub mod content;
 pub mod layout;
 pub mod pick;
 mod plan;
