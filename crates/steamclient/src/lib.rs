@@ -53,6 +53,7 @@ pub mod ipc;
 mod jingle;
 pub mod launcher;
 mod lobby;
+mod missing;
 pub mod overlay;
 mod p2p;
 mod pack;
@@ -74,6 +75,10 @@ use std::sync::OnceLock;
 pub mod logfile {
     use std::io::Write;
 
+    /// Bytes a log may grow to: `steamcli game run` gives every game one, and a game that
+    /// calls Steam all the time must not fill the disk with it.
+    const MAX: u64 = 4 << 20;
+
     pub fn write(args: std::fmt::Arguments) {
         let Some(path) = std::env::var_os(crate::protocol::ENV_LOG) else {
             return;
@@ -83,6 +88,9 @@ pub mod logfile {
             .append(true)
             .open(path)
         {
+            if f.metadata().is_ok_and(|m| m.len() >= MAX) {
+                return;
+            }
             let t = std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
                 .map(|d| d.as_millis())

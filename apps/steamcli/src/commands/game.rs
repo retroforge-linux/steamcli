@@ -66,6 +66,16 @@ pub async fn run(args: &GameRunArgs, library: Library, out: Output) -> anyhow::R
     let (program, rest) = args.command.split_first().context("no command to run")?;
     let mut cmd = tokio::process::Command::new(program);
     cmd.args(rest).env("STEAMINRUST_IPC", host.env_value());
+    // The library's log of this run (what the game asked, what steamcli couldn't answer),
+    // unless the caller gave one; the run before's kept beside it.
+    let log = match std::env::var_os(gamehost::protocol::ENV_LOG) {
+        Some(given) => std::path::PathBuf::from(given),
+        None => {
+            let log = game_log(app_id)?;
+            cmd.env(gamehost::protocol::ENV_LOG, &log);
+            log
+        }
+    };
     // What Steam gives a game it starts; a launcher's own values win.
     for var in ["SteamAppId", "SteamGameId"] {
         if std::env::var_os(var).is_none() {
@@ -91,6 +101,15 @@ pub async fn run(args: &GameRunArgs, library: Library, out: Output) -> anyhow::R
             .ok()
     };
     let status = host.run(calls, child, reconnect).await?;
+    let missed = unanswered(&std::fs::read_to_string(&log).unwrap_or_default());
+    if !missed.is_empty() {
+        tracing::warn!(
+            "app {app_id} asked for {} thing(s) steamcli doesn't answer (see {}): {}",
+            missed.len(),
+            log.display(),
+            missed.join(", ")
+        );
+    }
     let code = status
         .code()
         .unwrap_or_else(|| 128 + status.signal().unwrap_or(0));
@@ -101,6 +120,39 @@ pub async fn run(args: &GameRunArgs, library: Library, out: Output) -> anyhow::R
         )?;
     }
     Ok(code)
+}
+
+/// `<data>/games/<app id>.log`, empty, the last run's moved to `.log.old`.
+fn game_log(app_id: u32) -> anyhow::Result<std::path::PathBuf> {
+    let dir = steamcli_core::paths::data_dir()?.join("games");
+    std::fs::create_dir_all(&dir).with_context(|| format!("cannot create {}", dir.display()))?;
+    let log = dir.join(format!("{app_id}.log"));
+    if log.exists() {
+        let _ = std::fs::rename(&log, log.with_extension("log.old"));
+    }
+    Ok(log)
+}
+
+/// What a run's log says steamcli didn't answer: `Interface::Method` for each method called
+/// without an implementation, `Interface (unknown)` for each interface it didn't know.
+fn unanswered(log: &str) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for line in log.lines() {
+        let item = if let Some((_, rest)) = line.split_once("unanswered: ") {
+            rest.trim_end_matches(" (returns 0)").to_string()
+        } else if let Some((_, rest)) = line.split_once("] interface ")
+            && let Some(version) =
+                rest.strip_suffix(": unknown, a placeholder answers 0 to all of it")
+        {
+            format!("{version} (unknown)")
+        } else {
+            continue;
+        };
+        if !out.contains(&item) {
+            out.push(item);
+        }
+    }
+    out
 }
 
 /// Where the game's socket goes: under steamcli's data folder in the home directory, which a
@@ -116,4 +168,23 @@ fn socket_parent() -> anyhow::Result<std::path::PathBuf> {
         return Ok(dir);
     }
     Ok(std::env::temp_dir())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::unanswered;
+
+    #[test]
+    fn sums_up_what_was_not_answered() {
+        let log = "[1 pid 5] interface SteamUser017 (ISteamUser, 25 methods)\n\
+                   [2 pid 5] interface STEAMMADEUP001: unknown, a placeholder answers 0 to all of it\n\
+                   [3 pid 5] unanswered: ISteamUserStats::GetTrophy (returns 0)\n\
+                   [4 pid 6] unanswered: ISteamUserStats::GetTrophy (returns 0)\n\
+                   [5 pid 5] ipc: Hello -> 10 bytes in 1 ms\n";
+        assert_eq!(
+            unanswered(log),
+            ["STEAMMADEUP001 (unknown)", "ISteamUserStats::GetTrophy"]
+        );
+        assert!(unanswered("").is_empty());
+    }
 }

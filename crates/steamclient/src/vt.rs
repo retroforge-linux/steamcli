@@ -338,6 +338,10 @@ pub fn get_for_server(version: &str) -> *mut c_void {
 static OBJECTS: LazyLock<Mutex<HashMap<String, usize>>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
 
+/// Slots of an interface steamcli doesn't know (get): more than any Steam interface has (99).
+#[cfg(not(all(target_arch = "x86", windows)))]
+const PLACEHOLDER_SLOTS: usize = 128;
+
 /// The interface object for a version string (built once, kept forever).
 pub fn get(version: &str) -> *mut c_void {
     let mut objects = OBJECTS.lock().unwrap_or_else(|e| e.into_inner());
@@ -356,8 +360,14 @@ pub fn get(version: &str) -> *mut c_void {
                 .collect()
         }
         None => {
-            crate::log!("interface {version}: unknown");
-            return std::ptr::null_mut();
+            // A placeholder rather than nothing: an old steam_api gives up on SteamAPI_Init
+            // when any interface it asks for is missing (Braid: "Steam is Required"). Every
+            // slot answers 0 and names itself when called (missing.rs).
+            crate::log!("interface {version}: unknown, a placeholder answers 0 to all of it");
+            let kind: &'static str = Box::leak(version.to_string().into_boxed_str());
+            (0..PLACEHOLDER_SLOTS)
+                .map(|i| crate::missing::slot(kind, &format!("slot {i}"), zero as Fp))
+                .collect()
         }
     };
     #[cfg(all(target_arch = "x86", windows))]
@@ -474,7 +484,7 @@ fn stub(kind: &str, name: &str) -> Fp {
         Some(16) => zeros::<16> as Fp,
         Some(8) => zeros::<8> as Fp,
         Some(2) => zeros::<2> as Fp,
-        _ => zero as Fp,
+        _ => crate::missing::slot(kind, name, zero as Fp),
     }
 }
 
@@ -539,6 +549,10 @@ mod tests {
         assert_eq!(layout("SteamUser020").unwrap().1[2], "GetSteamID");
         assert_eq!(layout("SteamFriends015").unwrap().0, "ISteamFriends");
         assert_eq!(layout("SteamClient017").unwrap().1.len(), CLIENT017.len());
+        // An interface steamcli doesn't know is a placeholder, not nothing (an old steam_api
+        // gives up on SteamAPI_Init otherwise).
+        #[cfg(not(all(target_arch = "x86", windows)))]
+        assert!(!get("STEAMMADEUP_INTERFACE_VERSION001").is_null());
         // Braid's 2015 steam_api: the controller interface had no number yet.
         let (kind, slots) = layout("STEAMCONTROLLER_INTERFACE_VERSION").unwrap();
         assert_eq!((kind, slots.len()), ("ISteamController (unnumbered)", 6));

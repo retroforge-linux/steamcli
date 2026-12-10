@@ -1,5 +1,16 @@
 # Changelog
 
+## Unreleased
+
+- Older games start: the unnumbered `STEAMCONTROLLER_INTERFACE_VERSION` (2014
+  SDKs) is answered, and an interface steamcli doesn't know gets a placeholder
+  that answers 0, instead of nothing, which made an old `steam_api` give up
+  ("Steam is Required", Braid).
+- `steamcli game run` keeps a log of each run at
+  `<data>/games/<appid>.log` (the run before as `.log.old`, 4 MiB at most) and,
+  when the game ends, says which Steam calls it made that steamcli doesn't
+  answer yet (`Interface::Method`, or an unknown interface).
+
 ## 0.1.7 — 2026-12-09
 
 - `steamcli game run <appid> -- <command>` runs a game with steamcli answering
