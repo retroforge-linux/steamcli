@@ -74,6 +74,9 @@ pub struct Host {
     servers: gameserver::Hosts,
     /// Play Steam hasn't seen: (unix start, whether the game started offline).
     unconnected: Option<(u64, bool)>,
+    /// The saved login's refresh token: Steam trades it for a web API access token when a
+    /// game needs one (inventory item definitions).
+    refresh_token: String,
 }
 
 impl Host {
@@ -128,9 +131,15 @@ impl Host {
             auth: steam::Auth::new(0),
             servers: gameserver::Hosts::default(),
             unconnected: None,
+            refresh_token: String::new(),
             game,
         };
         Ok((host, calls))
+    }
+
+    /// The saved login's refresh token, for web API access tokens (see [`web_token`]).
+    pub fn set_refresh_token(&mut self, token: &str) {
+        self.refresh_token = token.to_string();
     }
 
     /// `STEAMINRUST_IPC` for the game: `<socket>|<token>`.
@@ -773,8 +782,11 @@ impl Host {
                 });
             }
             Request::ItemDefs => {
+                let refresh = self.refresh_token.clone();
                 tokio::spawn(async move {
-                    let _ = reply.send(crate::inventory::item_defs(&conn, app_id, None).await);
+                    // The web API answers for the digest when the game's own query can't.
+                    let token = web_token(&conn, me, &refresh).await;
+                    let _ = reply.send(crate::inventory::item_defs(&conn, app_id, token).await);
                 });
             }
             Request::PromoItems => {
@@ -961,6 +973,32 @@ async fn owned_dlc(
         .await;
     dlc.sort_unstable_by_key(|d| d.0);
     dlc
+}
+
+/// A web API access token from the saved login's refresh token, as Steam's client gets one.
+/// The refresh token is not renewed, so the saved login stays as it is.
+async fn web_token(conn: &Connection, me: SteamId, refresh_token: &str) -> Option<String> {
+    if refresh_token.is_empty() {
+        return None;
+    }
+    let req = CAuthenticationAccessTokenGenerateForAppRequest {
+        refresh_token: Some(refresh_token.to_string()),
+        steamid: Some(me),
+        renewal_type: None,
+    };
+    match conn
+        .call::<_, CAuthenticationAccessTokenGenerateForAppResponse>(
+            "Authentication.GenerateAccessTokenForApp#1",
+            &req,
+        )
+        .await
+    {
+        Ok(r) => Some(r.access_token().to_string()).filter(|t| !t.is_empty()),
+        Err(e) => {
+            tracing::warn!("no web access token: {e}");
+            None
+        }
+    }
 }
 
 fn games_played(conn: &Connection, app: Option<AppId>) {

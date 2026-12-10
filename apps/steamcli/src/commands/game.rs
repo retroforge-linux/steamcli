@@ -44,6 +44,7 @@ pub async fn run(args: &GameRunArgs, library: Library, out: Output) -> anyhow::R
     };
     let (mut host, calls) = Host::new(game, creds.steam_id, &creds.account_name, &runtime, &config)
         .context("cannot open the socket for the game")?;
+    host.set_refresh_token(&creds.refresh_token);
 
     if !args.offline {
         match tokio::time::timeout(LOGON_TIMEOUT, logon()).await {
