@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.1.8 — 2026-12-10
 
 - Older games start: the unnumbered `STEAMCONTROLLER_INTERFACE_VERSION` (2014
   SDKs) is answered, and an interface steamcli doesn't know gets a placeholder

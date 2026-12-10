@@ -258,7 +258,7 @@ checksum = "1505bd5d3d116872e7271a6d4e16d81d0c8570876c8de68093a09ac269d8aac0"
 
 [[package]]
 name = "auth"
-version = "0.1.7"
+version = "0.1.8"
 dependencies = [
  "base64 0.22.1",
  "fakecm",
@@ -723,7 +723,7 @@ checksum = "4583a4551df46e2792f82ceeac45e850d2e2d5debba0b91f102385cda5b11f06"
 
 [[package]]
 name = "depot"
-version = "0.1.7"
+version = "0.1.8"
 dependencies = [
  "aes 0.8.4",
  "base64 0.22.1",
@@ -895,7 +895,7 @@ dependencies = [
 
 [[package]]
 name = "fakecdn"
-version = "0.1.7"
+version = "0.1.8"
 dependencies = [
  "axum",
  "depot",
@@ -907,7 +907,7 @@ dependencies = [
 
 [[package]]
 name = "fakecloud"
-version = "0.1.7"
+version = "0.1.8"
 dependencies = [
  "axum",
  "fakecm",
@@ -919,7 +919,7 @@ dependencies = [
 
 [[package]]
 name = "fakecm"
-version = "0.1.7"
+version = "0.1.8"
 dependencies = [
  "flate2",
  "futures-util",
@@ -1069,7 +1069,7 @@ dependencies = [
 
 [[package]]
 name = "gamehost"
-version = "0.1.7"
+version = "0.1.8"
 dependencies = [
  "depot",
  "fakecm",
@@ -1782,7 +1782,7 @@ checksum = "1d87ecb2933e8aeadb3e3a02b828fed80a7528047e68b4f424523a0981a3a084"
 
 [[package]]
 name = "net"
-version = "0.1.7"
+version = "0.1.8"
 dependencies = [
  "fakecm",
  "flate2",
@@ -2162,7 +2162,7 @@ dependencies = [
 
 [[package]]
 name = "proto"
-version = "0.1.7"
+version = "0.1.8"
 dependencies = [
  "prost",
  "prost-build",
@@ -2804,7 +2804,7 @@ checksum = "6ce2be8dc25455e1f91df71bfa12ad37d7af1092ae736f3a6cd0e37bc7810596"
 
 [[package]]
 name = "steamcli"
-version = "0.1.7"
+version = "0.1.8"
 dependencies = [
  "anyhow",
  "axum",
@@ -2835,7 +2835,7 @@ dependencies = [
 
 [[package]]
 name = "steamcli-core"
-version = "0.1.7"
+version = "0.1.8"
 dependencies = [
  "auth",
  "axum",
@@ -2869,7 +2869,7 @@ dependencies = [
 
 [[package]]
 name = "steamclient"
-version = "0.1.7"
+version = "0.1.8"
 dependencies = [
  "aes-gcm",
  "crc32fast",
@@ -3330,7 +3330,7 @@ checksum = "ba73ea9cf16a25df0c8caa16c51acb937d5712a8429db78a3ee29d5dcacd3a65"
 
 [[package]]
 name = "vdf"
-version = "0.1.7"
+version = "0.1.8"
 dependencies = [
  "thiserror",
 ]
