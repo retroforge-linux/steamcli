@@ -17,6 +17,10 @@
   `ISteamAppTicket`, giving the wrapper Steam's signed ownership ticket (Mega
   Man Legacy Collection 2). The ticket is kept for starts without Steam until
   it expires (21 days).
+- A download stops at the first chunk that fails for good (every server, every
+  try) instead of going through all the others first; the chunks already under
+  way are kept, so the next attempt resumes after them. From SteamInRust
+  e4c0f8a.
 
 ## 0.1.8 — 2026-12-10
 

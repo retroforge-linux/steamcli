@@ -562,72 +562,33 @@ pub async fn install(
     let reused = Arc::new(AtomicU64::new(0));
     let started = Instant::now();
     let concurrency = progress.concurrency.load(Ordering::Relaxed).clamp(1, 64) as usize;
+    // A chunk that failed for good (every server, every try) ends the download: the chunks not
+    // started yet are left for the next attempt instead of each failing the same way first (with
+    // the servers out of reach, a big game took long to say so). The ones under way finish and are
+    // kept, so the next attempt resumes after them.
+    let failed = Arc::new(AtomicBool::new(false));
     let results: Vec<Result<()>> = futures_util::stream::iter(work.into_iter().map(|w| {
-        let (cdn, files, remaining, progress, reused, checkpoint) = (
+        let (cdn, files, remaining, progress, reused, checkpoint, failed) = (
             cdn.clone(),
             files.clone(),
             remaining.clone(),
             progress.clone(),
             reused.clone(),
             checkpoint.clone(),
+            failed.clone(),
         );
         async move {
-            loop {
-                if progress.cancel.load(Ordering::Relaxed) {
-                    return Err(Error::Cancelled);
-                }
-                if progress.stop.load(Ordering::Relaxed) {
-                    return Err(Error::Stopped);
-                }
-                if !progress.paused.load(Ordering::Relaxed) {
-                    break;
-                }
-                tokio::time::sleep(Duration::from_millis(200)).await;
+            if failed.load(Ordering::Relaxed) {
+                return Ok(());
             }
-            let reusable = match &w.reuse_from {
-                Some((src, off)) => {
-                    let (src, off, len, sha) = (
-                        src.clone(),
-                        *off,
-                        w.chunk.size as usize,
-                        w.chunk.sha.clone(),
-                    );
-                    Some(
-                        blocking(move || {
-                            Ok(read_range(&src, off, len).filter(|d| chunk::verify(d, &sha)))
-                        })
-                        .await?,
-                    )
-                }
-                None => None,
-            };
-            let data = match reusable {
-                Some(Some(d)) => {
-                    reused.fetch_add(d.len() as u64, Ordering::Relaxed);
-                    d
-                }
-                Some(None) => {
-                    progress
-                        .download_total
-                        .fetch_add(w.chunk.compressed as u64, Ordering::Relaxed);
-                    download(&cdn, &w, &progress, started).await?
-                }
-                None => download(&cdn, &w, &progress, started).await?,
-            };
-            let (path, _, _) = &files[w.file];
-            let len = data.len() as u64;
-            let (part, offset) = (part_path(path), w.chunk.offset);
-            blocking(move || write_at(&part, offset, &data)).await?;
-            checkpoint.wrote(w.file, w.index);
-            progress.disk_done.fetch_add(len, Ordering::Relaxed);
-            progress.written.fetch_add(len, Ordering::Relaxed);
-            if remaining[w.file].fetch_sub(1, Ordering::AcqRel) == 1 {
-                let path = path.clone();
-                blocking(move || finish_file(&path)).await?;
-                checkpoint.finished(w.file);
-                progress.files_done.fetch_add(1, Ordering::Relaxed);
+            let r = chunk_job(
+                w, cdn, files, remaining, progress, reused, checkpoint, started,
+            )
+            .await;
+            if r.is_err() {
+                failed.store(true, Ordering::Relaxed);
             }
-            Ok(())
+            r
         }
     }))
     .buffer_unordered(concurrency)
@@ -787,6 +748,75 @@ async fn blocking<T: Send + 'static>(f: impl FnOnce() -> Result<T> + Send + 'sta
     tokio::task::spawn_blocking(f)
         .await
         .map_err(|e| Error::Io(std::io::Error::other(e)))?
+}
+
+/// One chunk of the download: taken from the installed version when it's there, else
+/// downloaded; written into its file, which is finished once its last chunk is in.
+#[allow(clippy::too_many_arguments)]
+async fn chunk_job(
+    w: Work,
+    cdn: Arc<Cdn>,
+    files: Arc<Vec<(PathBuf, String, FileEntry)>>,
+    remaining: Arc<Vec<AtomicUsize>>,
+    progress: Arc<Progress>,
+    reused: Arc<AtomicU64>,
+    checkpoint: Arc<Checkpoint>,
+    started: Instant,
+) -> Result<()> {
+    loop {
+        if progress.cancel.load(Ordering::Relaxed) {
+            return Err(Error::Cancelled);
+        }
+        if progress.stop.load(Ordering::Relaxed) {
+            return Err(Error::Stopped);
+        }
+        if !progress.paused.load(Ordering::Relaxed) {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    }
+    let reusable = match &w.reuse_from {
+        Some((src, off)) => {
+            let (src, off, len, sha) = (
+                src.clone(),
+                *off,
+                w.chunk.size as usize,
+                w.chunk.sha.clone(),
+            );
+            Some(
+                blocking(move || Ok(read_range(&src, off, len).filter(|d| chunk::verify(d, &sha))))
+                    .await?,
+            )
+        }
+        None => None,
+    };
+    let data = match reusable {
+        Some(Some(d)) => {
+            reused.fetch_add(d.len() as u64, Ordering::Relaxed);
+            d
+        }
+        Some(None) => {
+            progress
+                .download_total
+                .fetch_add(w.chunk.compressed as u64, Ordering::Relaxed);
+            download(&cdn, &w, &progress, started).await?
+        }
+        None => download(&cdn, &w, &progress, started).await?,
+    };
+    let (path, _, _) = &files[w.file];
+    let len = data.len() as u64;
+    let (part, offset) = (part_path(path), w.chunk.offset);
+    blocking(move || write_at(&part, offset, &data)).await?;
+    checkpoint.wrote(w.file, w.index);
+    progress.disk_done.fetch_add(len, Ordering::Relaxed);
+    progress.written.fetch_add(len, Ordering::Relaxed);
+    if remaining[w.file].fetch_sub(1, Ordering::AcqRel) == 1 {
+        let path = path.clone();
+        blocking(move || finish_file(&path)).await?;
+        checkpoint.finished(w.file);
+        progress.files_done.fetch_add(1, Ordering::Relaxed);
+    }
+    Ok(())
 }
 
 async fn download(cdn: &Cdn, w: &Work, progress: &Progress, started: Instant) -> Result<Vec<u8>> {
@@ -1113,6 +1143,37 @@ mod resume_tests {
         // Finished: nothing left behind.
         assert!(!Record::path(&dir).exists());
         assert!(!dir.join("game.bin.steamcli-part").exists());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// Chunk 0 can't be had; chunks 1-8 could be taken from the installed version. One chunk at a
+    /// time (the default), the download ends at chunk 0 instead of going through the rest first.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_chunk_failing_for_good_ends_the_download() {
+        let dir = temp("fail-fast");
+        let rest: Vec<usize> = (1..9).collect();
+        let data: Vec<u8> = rest.iter().flat_map(|&i| chunk_data(i)).collect();
+        fs::write(dir.join("old.bin"), data).unwrap();
+        let job = DepotJob {
+            depot: 1,
+            manifest: Manifest {
+                files: vec![entry("game.bin", &(0..9).collect::<Vec<_>>())],
+                ..Default::default()
+            },
+            key: Vec::new(),
+            old: Some(Manifest {
+                files: vec![entry("old.bin", &rest)],
+                ..Default::default()
+            }),
+        };
+        let progress = Arc::new(Progress::default());
+        let cdn = Arc::new(Cdn::new(Vec::new()).unwrap());
+        assert!(
+            install(cdn, &dir, vec![job], progress.clone())
+                .await
+                .is_err()
+        );
+        assert_eq!(progress.written.load(Ordering::Relaxed), 0);
         let _ = fs::remove_dir_all(&dir);
     }
 
