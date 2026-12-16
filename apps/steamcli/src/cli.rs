@@ -157,7 +157,7 @@ pub struct InstallArgs {
     /// Steam's language name, e.g. english, german, french. Default: english.
     #[arg(long)]
     pub language: Option<String>,
-    /// Leave out the DLC you own.
+    /// Leave out the DLC you own, also from later updates (Steam's DisabledDLC).
     #[arg(long)]
     pub no_dlc: bool,
 }

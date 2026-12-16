@@ -17,8 +17,10 @@ pub struct Want<'a> {
     pub owned: &'a HashSet<u32>,
     /// Depots on disk now (empty for a new install).
     pub installed: &'a HashSet<u32>,
-    /// Install owned DLC (a new install only; an update keeps what's there).
+    /// Install owned DLC, also DLC bought since the game was installed.
     pub dlc: bool,
+    /// DLC left out, which no update adds.
+    pub disabled_dlc: &'a HashSet<u32>,
 }
 
 /// One depot to install, at the manifest for the branch.
@@ -50,14 +52,17 @@ pub fn manifest_for<'a>(depot: &'a Depot, branch: &str) -> Option<&'a DepotManif
 }
 
 /// The depots to install. An update keeps every depot already installed
-/// (its language, 32/64-bit, DLC); the choices apply to new content.
+/// (its language, 32/64-bit, DLC); the choices apply to new content, which
+/// includes DLC bought since, as with Steam.
 pub fn pick<'a>(app: &'a AppInfo, want: &Want) -> Vec<Picked<'a>> {
     let was = |d: &Depot| want.installed.contains(&d.id);
     let os_ok = |d: &Depot| d.os_list.is_empty() || d.os_list.iter().any(|o| o == want.os);
     let lang_ok = |d: &Depot, lang: &str| d.language.is_empty() || d.language == lang;
     let dlc_ok = |d: &Depot| match d.dlc_app {
         None => true,
-        Some(dlc) => was(d) || (want.dlc && want.installed.is_empty() && want.owned.contains(&dlc)),
+        Some(dlc) => {
+            was(d) || (want.dlc && want.owned.contains(&dlc) && !want.disabled_dlc.contains(&dlc))
+        }
     };
     let candidates = |lang: &str| -> Vec<&'a Depot> {
         app.depots
@@ -170,6 +175,7 @@ mod tests {
             owned: &owned,
             installed: &none,
             dlc: true,
+            disabled_dlc: &none,
         };
         assert_eq!(ids(&game(), &want), vec![11, 16]);
         assert_eq!(
@@ -200,7 +206,7 @@ mod tests {
     }
 
     #[test]
-    fn dlc_on_new_installs_only_and_updates_keep_what_is_installed() {
+    fn owned_dlc_on_installs_and_updates_unless_left_out() {
         let owned: HashSet<u32> = [99].into();
         let none = HashSet::new();
         let want = Want {
@@ -210,6 +216,7 @@ mod tests {
             owned: &owned,
             installed: &none,
             dlc: true,
+            disabled_dlc: &none,
         };
         assert_eq!(ids(&game(), &want), vec![11, 15, 16]);
         assert_eq!(
@@ -227,7 +234,13 @@ mod tests {
             installed: &base,
             ..want.clone()
         };
-        assert_eq!(ids(&game(), &update), vec![11, 16], "no new DLC on update");
+        assert_eq!(ids(&game(), &update), vec![11, 15, 16], "DLC bought since");
+        let left_out: HashSet<u32> = [99].into();
+        let update_without = Want {
+            disabled_dlc: &left_out,
+            ..update.clone()
+        };
+        assert_eq!(ids(&game(), &update_without), vec![11, 16], "DLC left out");
         let old: HashSet<u32> = [12, 14, 15].into();
         let keep = Want {
             installed: &old,

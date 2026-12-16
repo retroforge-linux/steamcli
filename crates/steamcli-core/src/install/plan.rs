@@ -18,6 +18,9 @@ pub(super) struct Plan<'a> {
     pub todo: Vec<Picked<'a>>,
     /// Installed depots left as they are.
     pub keep: Vec<InstalledDepot>,
+    /// DLC left out: the record's, plus the owned DLC an install without DLC
+    /// skipped.
+    pub disabled_dlc: Vec<u32>,
 }
 
 /// The version asked for, else the installed one, else the defaults.
@@ -35,6 +38,9 @@ pub(super) fn plan<'a>(
 ) -> Result<Plan<'a>> {
     let v = version(app, existing, opts)?;
     let installed: HashSet<u32> = depots(existing).iter().map(|d| d.depot).collect();
+    let mut disabled: HashSet<u32> = existing
+        .map(|e| e.disabled_dlc.iter().copied().collect())
+        .unwrap_or_default();
     let want = Want {
         os: &v.os,
         language: &v.language,
@@ -42,8 +48,21 @@ pub(super) fn plan<'a>(
         owned,
         installed: &installed,
         dlc: opts.dlc,
+        disabled_dlc: &disabled,
     };
     let picked = pick::pick(app, &want);
+    if !opts.dlc {
+        // Remembered, so a later update doesn't add them after all.
+        let skipped = app
+            .depots
+            .iter()
+            .filter_map(|d| d.dlc_app)
+            .filter(|a| owned.contains(a))
+            .filter(|a| !picked.iter().any(|p| p.depot.dlc_app == Some(*a)));
+        disabled.extend(skipped.collect::<Vec<_>>());
+    }
+    let mut disabled_dlc: Vec<u32> = disabled.into_iter().collect();
+    disabled_dlc.sort_unstable();
     if picked.is_empty() {
         return Err(Error::NoContent {
             app: app.name.clone(),
@@ -59,6 +78,7 @@ pub(super) fn plan<'a>(
         install_dir,
         todo,
         keep,
+        disabled_dlc,
     })
 }
 
@@ -197,6 +217,7 @@ mod tests {
             language: "english".into(),
             os: os.into(),
             complete: true,
+            disabled_dlc: vec![],
         }
     }
 

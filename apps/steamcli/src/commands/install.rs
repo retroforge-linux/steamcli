@@ -465,6 +465,7 @@ mod tests {
             language: "english".into(),
             os: "linux".into(),
             complete: false,
+            disabled_dlc: Vec::new(),
         };
         assert_eq!(size_note(&state, tmp.path()), "unfinished, 2.0 KiB so far");
         state.complete = true;

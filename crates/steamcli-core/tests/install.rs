@@ -252,6 +252,51 @@ async fn windows_version_on_request() {
 }
 
 #[tokio::test]
+async fn dlc_bought_later_comes_with_the_next_update() {
+    let mut env = env().await;
+    env.owned.remove(&600);
+    env.install(Options::default()).await.unwrap();
+    assert!(!env.game_dir().join("dlc").exists());
+
+    env.owned.insert(600);
+    let check = install::check_update(&env.session, &env.library, GAME, &env.owned)
+        .await
+        .unwrap();
+    assert!(check.update, "the DLC is an update");
+    let out = env.install(Options::default()).await.unwrap();
+
+    assert!(!out.up_to_date);
+    env.assert_files(&content::dlc_files());
+    let state = env.library.app_state(GAME).unwrap().unwrap();
+    let dlc = state.depots.iter().find(|d| d.depot == 503).unwrap();
+    assert_eq!(dlc.dlc_app, Some(600));
+}
+
+#[tokio::test]
+async fn dlc_left_out_stays_out() {
+    let env = env().await;
+    env.install(Options {
+        dlc: false,
+        ..Options::default()
+    })
+    .await
+    .unwrap();
+    assert_eq!(
+        env.library.app_state(GAME).unwrap().unwrap().disabled_dlc,
+        vec![600]
+    );
+
+    let again = env.install(Options::default()).await.unwrap();
+
+    assert!(again.up_to_date, "no DLC added");
+    assert!(!env.game_dir().join("dlc").exists());
+    let check = install::check_update(&env.session, &env.library, GAME, &env.owned)
+        .await
+        .unwrap();
+    assert!(!check.update);
+}
+
+#[tokio::test]
 async fn refuses_bad_requests() {
     let env = env().await;
     let with = |branch: &str| Options {
@@ -401,6 +446,7 @@ fn uninstall_removes_a_link_but_not_its_target() {
         language: "english".into(),
         os: "linux".into(),
         complete: true,
+        disabled_dlc: vec![],
     };
     install::acf::write(&library.app_manifest(7), &state, STEAM_ID).unwrap();
 

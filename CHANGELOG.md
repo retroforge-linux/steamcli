@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+- DLC bought after a game was installed comes with its next update, as with
+  Steam (`update --check` counts it as an update); before, only a first
+  install took the DLC you own. `install --no-dlc` is remembered as Steam's
+  `DisabledDLC`, so later updates leave that DLC out too, and the game is told
+  it isn't installed.
+
 ## 0.1.8 — 2026-12-10
 
 - Older games start: the unnumbered `STEAMCONTROLLER_INTERFACE_VERSION` (2014

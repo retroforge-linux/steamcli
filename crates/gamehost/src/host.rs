@@ -152,7 +152,12 @@ impl Host {
     pub async fn start_online(&mut self, mut session: Session) -> steamcli_core::Result<()> {
         let licenses = steamcli_core::library::licenses(&mut session).await?;
         let owned = steamcli_core::library::owned_app_ids(&session, &licenses).await?;
-        self.dlc = owned_dlc(session.connection(), self.game.app_id, &owned).await;
+        let left_out = disabled_dlc(&self.game);
+        self.dlc = owned_dlc(session.connection(), self.game.app_id, &owned)
+            .await
+            .into_iter()
+            .filter(|d| !left_out.contains(&d.0))
+            .collect();
         let mut owned: Vec<AppId> = owned.into_iter().collect();
         owned.sort_unstable();
         self.owned = owned;
@@ -934,6 +939,16 @@ fn is_game_server(req: &Request) -> bool {
             | Request::GsNetworkingCert { .. }
             | Request::GsRendezvous { .. }
     )
+}
+
+/// DLC left out of the install (Steam's `DisabledDLC`), which the game is told isn't installed.
+fn disabled_dlc(game: &Game) -> Vec<AppId> {
+    steamcli_core::install::Library::new(&game.steam_root)
+        .app_state(game.app_id)
+        .ok()
+        .flatten()
+        .map(|s| s.disabled_dlc)
+        .unwrap_or_default()
 }
 
 /// The game's DLC the account owns, with names: `extended/listofdlc` of the game's app info,

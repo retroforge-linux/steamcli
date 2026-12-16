@@ -40,7 +40,8 @@ pub struct Options {
     pub branch: Option<String>,
     /// Default: the installed language, else `english`.
     pub language: Option<String>,
-    /// Install owned DLC with a new install.
+    /// Install owned DLC, also DLC bought since; false leaves the owned DLC
+    /// out for good (recorded as Steam's `DisabledDLC`).
     pub dlc: bool,
     /// Check every file against the manifest and repair what's wrong.
     pub verify: bool,
@@ -311,6 +312,7 @@ impl Job<'_> {
             language: self.plan.language.clone(),
             os: self.plan.os.clone(),
             complete,
+            disabled_dlc: self.plan.disabled_dlc.clone(),
         }
     }
 

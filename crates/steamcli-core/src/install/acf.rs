@@ -39,6 +39,9 @@ pub struct AppState {
     /// False while an install or update is under way or was interrupted:
     /// the files may not match `depots` yet.
     pub complete: bool,
+    /// DLC left out (Steam's `UserConfig/DisabledDLC`): updates don't add
+    /// them, and the game is told they aren't installed.
+    pub disabled_dlc: Vec<u32>,
 }
 
 /// Read an app manifest. `Ok(None)` when there is none; an error when
@@ -78,7 +81,16 @@ pub fn parse(text: &str) -> Option<AppState> {
             .unwrap_or("linux")
             .to_lowercase(),
         complete: flags & FULLY_INSTALLED != 0 && flags & UPDATE_STARTED == 0,
+        disabled_dlc: user_str("DisabledDLC").map(app_list).unwrap_or_default(),
     })
+}
+
+/// Steam's comma-separated app list, sorted.
+fn app_list(s: &str) -> Vec<u32> {
+    let mut ids: Vec<u32> = s.split(',').filter_map(|a| a.trim().parse().ok()).collect();
+    ids.sort_unstable();
+    ids.dedup();
+    ids
 }
 
 fn parse_depots(section: Option<&Obj>) -> Vec<InstalledDepot> {
@@ -155,9 +167,16 @@ fn depots_obj(depots: &[InstalledDepot]) -> Obj {
     })
 }
 
-/// Language, beta and (for a Windows version on Linux) Proton's override.
+/// Language, beta, DLC left out and (for a Windows version on Linux)
+/// Proton's override.
 fn user_config(old: Obj, state: &AppState) -> Obj {
     let o = old.set("language", Value::Str(state.language.clone()));
+    let o = if state.disabled_dlc.is_empty() {
+        o.without("DisabledDLC")
+    } else {
+        let list: Vec<String> = state.disabled_dlc.iter().map(u32::to_string).collect();
+        o.set("DisabledDLC", Value::Str(list.join(",")))
+    };
     let o = if state.branch == "public" {
         o.without("BetaKey")
     } else {
@@ -202,6 +221,7 @@ mod tests {
             language: "german".into(),
             os: "windows".into(),
             complete: true,
+            disabled_dlc: vec![998, 1001],
         }
     }
 
@@ -217,6 +237,7 @@ mod tests {
         assert!(text.contains("\"StateFlags\"\t\t\"4\""));
         assert!(text.contains("\"LastOwner\"\t\t\"7656\""));
         assert!(text.contains("\"platform_override_dest\"\t\t\"linux\""));
+        assert!(text.contains("\"DisabledDLC\"\t\t\"998,1001\""));
     }
 
     #[test]
