@@ -13,6 +13,10 @@
   each item's update time from Steam, not the folder's, and when Steam doesn't
   list the subscriptions it goes by the items installed. `steamcli workshop
   sync <appid>` does the same outside a game.
+- Games wrapped in Steam's DRM (SteamStub) start: steamcli answers
+  `ISteamAppTicket`, giving the wrapper Steam's signed ownership ticket (Mega
+  Man Legacy Collection 2). The ticket is kept for starts without Steam until
+  it expires (21 days).
 
 ## 0.1.8 — 2026-12-10
 

@@ -877,6 +877,22 @@ impl Host {
                     let _ = reply.send(r);
                 });
             }
+            Request::OwnershipTicket { app_id: asked } => {
+                let auth = self.auth.clone();
+                tokio::spawn(async move {
+                    let r = match steam::ownership_ticket(&conn, &auth, asked).await {
+                        Ok(data) => {
+                            offline::remember_ticket(me, asked, &data);
+                            Reply::Bytes { data }
+                        }
+                        Err(message) => {
+                            tracing::warn!("app {asked}: no ownership ticket: {message}");
+                            Reply::Err { message }
+                        }
+                    };
+                    let _ = reply.send(r);
+                });
+            }
             Request::NetworkingCert { public_key } => {
                 tokio::spawn(async move {
                     let _ = reply.send(steam::networking_cert(&conn, app_id, &public_key).await);
@@ -935,6 +951,13 @@ impl Host {
             | Request::Overlay { .. } => Reply::Ok,
             Request::CurrentPlayers => Reply::Players { count: None },
             Request::GlobalPercentages => Reply::Percentages { list: Vec::new() },
+            // Like Steam offline: the ticket it last gave, until it expires.
+            Request::OwnershipTicket { app_id: asked } => match offline::ticket(me, asked) {
+                Some(data) => Reply::Bytes { data },
+                None => Reply::Err {
+                    message: format!("no ownership ticket of app {asked} kept for offline"),
+                },
+            },
             _ => Reply::Err {
                 message: "not connected to Steam".into(),
             },

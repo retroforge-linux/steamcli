@@ -537,7 +537,9 @@ fn auth_part(ticket: &[u8]) -> &[u8] {
     }
 }
 
-async fn ownership_ticket(
+/// Steam's signed ownership ticket for an app (kept for the session): put into the game's
+/// auth tickets, and checked by Steam's DRM wrapper (SteamStub).
+pub async fn ownership_ticket(
     conn: &Connection,
     auth: &SharedAuth,
     app_id: AppId,

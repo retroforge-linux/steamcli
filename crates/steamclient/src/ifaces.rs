@@ -56,6 +56,9 @@ pub fn imp(kind: &str, name: &str) -> Option<Fp> {
         ("ISteamUser", "RequestEncryptedAppTicket") => f!(u_request_encrypted_ticket),
         ("ISteamUser", "GetEncryptedAppTicket") => f!(u_encrypted_ticket),
 
+        // ISteamAppTicket
+        ("ISteamAppTicket", "GetAppOwnershipTicketData") => f!(at_ownership_ticket),
+
         // ISteamUtils
         ("ISteamUtils", "GetSecondsSinceAppActive" | "GetSecondsSinceComputerActive") => {
             f!(ut_seconds)
@@ -484,6 +487,51 @@ extern "C" fn u_encrypted_ticket(_t: This, buf: *mut u8, max: i32, len: *mut u32
     }
     unsafe { std::ptr::copy_nonoverlapping(t.as_ptr(), buf, t.len()) };
     true
+}
+
+// -------------------------------------------------------- ISteamAppTicket
+
+/// Steam's signed ownership ticket for `app_id`, which a game wrapped in Steam's
+/// DRM (SteamStub) checks before it starts: copied into `buf`, with where its
+/// app id, SteamID and signature are. The ticket's length, or 0 with no ticket
+/// or too small a buffer.
+#[allow(clippy::too_many_arguments)]
+extern "C" fn at_ownership_ticket(
+    _t: This,
+    app_id: u32,
+    buf: *mut u8,
+    max: u32,
+    app_at: *mut u32,
+    steam_id_at: *mut u32,
+    signature_at: *mut u32,
+    signature_len: *mut u32,
+) -> u32 {
+    let Some(Reply::Bytes { data: ticket }) =
+        crate::ipc::request(Request::OwnershipTicket { app_id })
+    else {
+        crate::log!("ownership ticket of app {app_id}: Steam gave none");
+        return 0;
+    };
+    // The signed part's length (where the signature starts), the ticket's
+    // version, then the SteamID and the app id.
+    let signed = ticket
+        .get(..4)
+        .map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]) as usize)
+        .unwrap_or(0);
+    if !(20..=ticket.len()).contains(&signed) || buf.is_null() || ticket.len() > max as usize {
+        crate::log!(
+            "ownership ticket of app {app_id}: {} bytes (signed {signed}) for a {max}-byte buffer",
+            ticket.len()
+        );
+        return 0;
+    }
+    unsafe { std::ptr::copy_nonoverlapping(ticket.as_ptr(), buf, ticket.len()) };
+    put(app_at, 16);
+    put(steam_id_at, 8);
+    put(signature_at, signed as u32);
+    put(signature_len, (ticket.len() - signed) as u32);
+    crate::log!("ownership ticket of app {app_id}: {} bytes", ticket.len());
+    ticket.len() as u32
 }
 
 /// `<Steam>/userdata/<account id>/<app id>`.

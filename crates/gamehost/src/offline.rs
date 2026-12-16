@@ -5,8 +5,11 @@
 //! - `playtime.json`: play sessions while not connected to Steam.
 //! - `stats/<app>.json`: a game's stats and achievements as Steam last sent them,
 //!   with changes made offline that still need sending.
+//! - `tickets/<app>.bin`: the app's ownership ticket as Steam last gave it, which
+//!   a game wrapped in Steam's DRM (SteamStub) checks at every start.
 //!
-//! Nothing here is a credential.
+//! Nothing here is a credential: an ownership ticket only says, signed by
+//! Steam, that this account owns the app, until it expires.
 
 use crate::protocol::Stats;
 use crate::{AppId, SteamId};
@@ -165,6 +168,32 @@ pub fn load_snapshot(steam_id: SteamId, app_id: AppId) -> Option<crate::protocol
     read(&snapshot_path(steam_id, app_id))
 }
 
+fn ticket_path(steam_id: SteamId, app_id: AppId) -> PathBuf {
+    dir(steam_id).join("tickets").join(format!("{app_id}.bin"))
+}
+
+/// Keep the ownership ticket Steam gave, for starts without Steam.
+pub fn remember_ticket(steam_id: SteamId, app_id: AppId, ticket: &[u8]) {
+    let path = ticket_path(steam_id, app_id);
+    if let Err(e) = write_private(&path, ticket) {
+        tracing::warn!("couldn't save {}: {e}", path.display());
+    }
+}
+
+/// The ownership ticket kept for the app, while it hasn't expired (Steam's
+/// offline mode hands out the one it kept the same way).
+pub fn ticket(steam_id: SteamId, app_id: AppId) -> Option<Vec<u8>> {
+    let t = std::fs::read(ticket_path(steam_id, app_id)).ok()?;
+    (u64::from(ticket_expiry(&t)?) > now()).then_some(t)
+}
+
+/// When an ownership ticket expires (unix time): after its length, version,
+/// SteamID, app id, two IP addresses, flags and the time it was issued.
+fn ticket_expiry(t: &[u8]) -> Option<u32> {
+    t.get(36..40)
+        .map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]))
+}
+
 fn stats_path(steam_id: SteamId, app_id: AppId) -> PathBuf {
     dir(steam_id).join("stats").join(format!("{app_id}.json"))
 }
@@ -254,6 +283,26 @@ pub fn stats_sent(steam_id: SteamId, app_id: AppId) {
 mod tests {
     use super::*;
     use crate::protocol::{Achievement, Stat};
+
+    #[test]
+    fn ticket_kept_until_it_expires() {
+        // The root may already be set by another test: this account's folder is its own.
+        set_root(&std::env::temp_dir().join(format!("steamcli-ticket-{}", std::process::id())));
+        let me = 76561197960287931;
+        let make = |expires: u64| {
+            let mut t = vec![0u8; 40 + 128];
+            t[..4].copy_from_slice(&40u32.to_le_bytes());
+            t[36..40].copy_from_slice(&(expires as u32).to_le_bytes());
+            t
+        };
+        assert_eq!(ticket(me, 10), None);
+        let fresh = make(now() + 3600);
+        remember_ticket(me, 10, &fresh);
+        assert_eq!(ticket(me, 10), Some(fresh));
+        remember_ticket(me, 11, &make(now() - 1));
+        assert_eq!(ticket(me, 11), None);
+        let _ = std::fs::remove_dir_all(dir(me));
+    }
 
     #[test]
     fn totals_split_reported() {

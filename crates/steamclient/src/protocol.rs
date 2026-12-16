@@ -259,6 +259,12 @@ pub enum Request {
         to: u64,
         data: Vec<u8>,
     },
+    /// Steam's signed ownership ticket for an app (`ISteamAppTicket`), which a
+    /// game wrapped in Steam's DRM (SteamStub) checks before it starts.
+    /// Answered with [`Reply::Bytes`].
+    OwnershipTicket {
+        app_id: u32,
+    },
 }
 
 /// What a game server tells Steam about itself.

@@ -76,6 +76,11 @@ const CONTROLLER_UNNUMBERED: &[&str] = &[
     "SetOverrideMode",
 ];
 
+/// ISteamAppTicket, from the SDK header (no flat API, so not in the tables).
+/// Steam's DRM wrapper (SteamStub) asks for it with GetISteamGenericInterface
+/// and checks the ticket before the game starts.
+const APP_TICKET: &[&str] = &["GetAppOwnershipTicketData"];
+
 /// Interface name and slot list for a version string, falling back to the
 /// nearest known version of the same interface.
 pub fn layout(version: &str) -> Option<(&'static str, &'static [&'static str])> {
@@ -84,6 +89,9 @@ pub fn layout(version: &str) -> Option<(&'static str, &'static [&'static str])> 
     }
     if version == "STEAMCONTROLLER_INTERFACE_VERSION" {
         return Some(("ISteamController (unnumbered)", CONTROLLER_UNNUMBERED));
+    }
+    if version == "STEAMAPPTICKET_INTERFACE_VERSION001" {
+        return Some(("ISteamAppTicket", APP_TICKET));
     }
     let (prefix, num) = split_version(version);
     if prefix == "SteamClient" && num <= 17 {
@@ -133,6 +141,7 @@ pub fn layout32(version: &str) -> Option<(&'static str, Vec<(&'static str, u16)>
                         .get(n)
                         .copied()
                         .or_else(|| client_bytes(kind, n))
+                        .or_else(|| (kind == "ISteamAppTicket").then_some(28))
                         .unwrap_or(UNKNOWN),
                 )
             })
