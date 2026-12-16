@@ -833,9 +833,9 @@ fn installed(id: u64) -> bool {
         .is_some_and(|mut rd| rd.next().is_some())
 }
 
-/// A legacy item's file: the record (`appworkshop_<app>.acf`, written by
-/// SteamInRust) marks it `legacy`, and its folder holds that one file.
-fn legacy_file(id: u64) -> Option<PathBuf> {
+/// The item's entry in the record (`appworkshop_<app>.acf`, written by
+/// SteamInRust's host side): `WorkshopItemDetails/<id>`.
+fn record_detail(id: u64) -> Option<vdf::Obj> {
     let content = workshop_dir()?;
     let app = content.file_name()?.to_str()?.to_string();
     let record = content
@@ -843,10 +843,15 @@ fn legacy_file(id: u64) -> Option<PathBuf> {
         .parent()?
         .join(format!("appworkshop_{app}.acf"));
     let doc = vdf::parse(&std::fs::read_to_string(record).ok()?).ok()?;
-    let detail = doc
-        .path(&["AppWorkshop", "WorkshopItemDetails"])?
-        .obj(&id.to_string())?;
-    if detail.str("legacy") != Some("1") {
+    doc.path(&["AppWorkshop", "WorkshopItemDetails"])?
+        .obj(&id.to_string())
+        .cloned()
+}
+
+/// A legacy item's file: the record marks it `legacy`, and its folder holds
+/// that one file.
+fn legacy_file(id: u64) -> Option<PathBuf> {
+    if record_detail(id)?.str("legacy") != Some("1") {
         return None;
     }
     legacy_file_in(&item_dir(id)?)
@@ -900,11 +905,18 @@ extern "C" fn install_info(
         put(size, dir_size(&dir));
         copy_out(&dir.to_string_lossy(), folder, folder_size as usize);
     }
-    let t = std::fs::metadata(&dir)
-        .and_then(|m| m.modified())
-        .ok()
-        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
-        .map(|d| d.as_secs() as u32)
+    // The item's update time, as Steam gives it: a game that compares it with the item's own
+    // would otherwise download an item again whose update left the folder's time as it was.
+    let t = record_detail(id)
+        .and_then(|d| d.u64("timeupdated"))
+        .map(|t| t as u32)
+        .or_else(|| {
+            std::fs::metadata(&dir)
+                .and_then(|m| m.modified())
+                .ok()
+                .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                .map(|d| d.as_secs() as u32)
+        })
         .unwrap_or(0);
     put(stamp, t);
     true

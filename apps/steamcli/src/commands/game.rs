@@ -48,13 +48,15 @@ pub async fn run(args: &GameRunArgs, library: Library, out: Output) -> anyhow::R
 
     if !args.offline {
         match tokio::time::timeout(LOGON_TIMEOUT, logon()).await {
-            Ok(Ok(session)) => {
-                if let Err(e) = host.start_online(session).await {
-                    tracing::warn!(
-                        "signed in, but Steam didn't list what you own ({e}); starting offline"
-                    );
+            Ok(Ok(session)) => match host.start_online(session).await {
+                // Like Steam: subscribed Workshop items are fetched and updated first.
+                Ok(()) => {
+                    host.sync_workshop().await;
                 }
-            }
+                Err(e) => tracing::warn!(
+                    "signed in, but Steam didn't list what you own ({e}); starting offline"
+                ),
+            },
             Ok(Err(e)) => tracing::warn!("cannot sign in to Steam ({e:#}); starting offline"),
             Err(_) => tracing::warn!(
                 "Steam didn't answer in {}s; starting offline",

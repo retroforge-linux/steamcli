@@ -239,6 +239,37 @@ impl Host {
         Ok(status)
     }
 
+    /// Download and update the game's subscribed Workshop items before it starts, as Steam
+    /// does (the game finds them installed and current). Nothing to do offline.
+    pub async fn sync_workshop(&self) -> Option<crate::workshop::Report> {
+        let session = self.session.as_ref()?;
+        let app = self.game.app_id;
+        let report = crate::workshop::sync_with_progress(
+            session.connection(),
+            self.me,
+            app,
+            &self.game.steam_root,
+            self.cell_id,
+            Vec::new(),
+            |done, total, title| {
+                tracing::info!("Workshop: {title} ({} of {total})", done + 1);
+            },
+        )
+        .await;
+        match report {
+            Ok(r) => {
+                for (id, title, why) in &r.failed {
+                    tracing::warn!("Workshop item {id} ({title}) not downloaded: {why}");
+                }
+                Some(r)
+            }
+            Err(e) => {
+                tracing::warn!("Workshop items of app {app} not checked: {e}");
+                None
+            }
+        }
+    }
+
     /// Signed in (at start, or again after losing Steam): now playing, friends, and what
     /// was kept while offline.
     fn connected(&mut self, session: Session) {
@@ -750,9 +781,7 @@ impl Host {
             }
             Request::UgcSubscribed => {
                 tokio::spawn(async move {
-                    let _ = reply.send(Reply::UgcIds {
-                        ids: crate::ugc::subscribed(&conn, app_id, me).await,
-                    });
+                    let _ = reply.send(crate::ugc::subscribed(&conn, app_id, me).await);
                 });
             }
             Request::UgcSubscribe { id, list, on } => {

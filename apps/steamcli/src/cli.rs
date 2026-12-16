@@ -55,6 +55,17 @@ pub enum Command {
     /// friends, lobbies…) through steamcli's steamclient.so.
     #[command(subcommand)]
     Game(GameCommand),
+    /// The Steam Workshop items you subscribe to for a game.
+    #[command(subcommand)]
+    Workshop(WorkshopCommand),
+}
+
+#[derive(Debug, Subcommand)]
+pub enum WorkshopCommand {
+    /// Download and update the items you subscribe to for an installed game,
+    /// into the library's steamapps/workshop, as `game run` does before the
+    /// game starts.
+    Sync(AppArg),
 }
 
 #[derive(Debug, Subcommand)]
@@ -332,5 +343,14 @@ mod tests {
             Command::Shaders(ShadersCommand::Fetch(AppArg { app_id: 3405340 }))
         ));
         assert!(Cli::try_parse_from(["steamcli", "shaders", "fetch"]).is_err());
+    }
+
+    #[test]
+    fn parses_workshop_sync() {
+        let cli = Cli::try_parse_from(["steamcli", "workshop", "sync", "294100"]).unwrap();
+        assert!(matches!(
+            cli.command,
+            Command::Workshop(WorkshopCommand::Sync(AppArg { app_id: 294100 }))
+        ));
     }
 }

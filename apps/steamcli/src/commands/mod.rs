@@ -7,6 +7,7 @@ pub mod game;
 pub mod install;
 pub mod login;
 pub mod shaders;
+pub mod workshop;
 
 use anyhow::Context;
 use serde::Serialize;

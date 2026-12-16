@@ -7,6 +7,12 @@
   install took the DLC you own. `install --no-dlc` is remembered as Steam's
   `DisabledDLC`, so later updates leave that DLC out too, and the game is told
   it isn't installed.
+- Workshop: `steamcli game run` downloads and updates the subscribed items
+  before the game starts, as Steam does (before, a game found them only after
+  asking for its subscriptions, and items were never updated). The game gets
+  each item's update time from Steam, not the folder's, and when Steam doesn't
+  list the subscriptions it goes by the items installed. `steamcli workshop
+  sync <appid>` does the same outside a game.
 
 ## 0.1.8 — 2026-12-10
 

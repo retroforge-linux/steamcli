@@ -45,6 +45,13 @@ pub fn library_of(install_dir: &Path) -> Option<PathBuf> {
         .flatten()
 }
 
+/// An installed item's update time (Steam's `timeupdated`) in the library's
+/// record, which games compare with the item's.
+pub fn time_updated(library: &Path, app: AppId, id: u64) -> Option<u32> {
+    let ws = library.join("steamapps").join("workshop");
+    Record::load(&ws, app).installed.get(&id).map(|i| i.updated)
+}
+
 /// Every item this account subscribes to for `app`.
 pub async fn subscribed(conn: &Connection, me: SteamId, app: AppId) -> Result<Vec<u64>, String> {
     let mut ids = Vec::new();

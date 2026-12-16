@@ -314,14 +314,16 @@ pub async fn query(conn: &Connection, app_id: AppId, q: &UgcQuery) -> Reply {
     }
 }
 
-/// Every item the player subscribed to for this game.
-pub async fn subscribed(conn: &Connection, app_id: AppId, me: u64) -> Vec<u64> {
-    crate::workshop::subscribed(conn, me, app_id)
-        .await
-        .unwrap_or_else(|e| {
-            tracing::info!("workshop subscriptions: {e}");
-            Vec::new()
-        })
+/// Every item the player subscribed to for this game. An error when Steam
+/// doesn't say: the game then goes by what's installed, as offline.
+pub async fn subscribed(conn: &Connection, app_id: AppId, me: u64) -> Reply {
+    match crate::workshop::subscribed(conn, me, app_id).await {
+        Ok(ids) => Reply::UgcIds { ids },
+        Err(message) => {
+            tracing::info!("workshop subscriptions: {message}");
+            Reply::Err { message }
+        }
+    }
 }
 
 pub async fn subscribe(conn: &Connection, app_id: AppId, id: u64, list: u32, on: bool) -> i32 {
@@ -444,12 +446,7 @@ pub async fn download(
             if !dir.is_dir() {
                 return failed("not available".into());
             }
-            let updated = std::fs::metadata(&dir)
-                .and_then(|m| m.modified())
-                .ok()
-                .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
-                .map(|d| d.as_secs() as u32)
-                .unwrap_or(0);
+            let updated = crate::workshop::time_updated(&library, app_id, id).unwrap_or(0);
             Reply::UgcDownloaded {
                 eresult: eresult::OK,
                 folder: dir.to_string_lossy().into_owned(),
