@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.1.9 — 2026-12-15
 
 - DLC bought after a game was installed comes with its next update, as with
   Steam (`update --check` counts it as an update); before, only a first
