@@ -25,6 +25,15 @@
   log names the install record read, or the path where none was found; if
   earlier runs left Steam API files in steamcli's own library, the log says
   where (nothing is moved).
+- Games that use other apps' depots get them, as Steam installs them: a depot
+  whose entry lists a manifest (Assassin's Creed Mirage's Ubisoft Connect, from
+  app 1716750) goes into the game's folder; a shared install (`sharedinstall`,
+  the Steamworks Common Redistributables' `_CommonRedist`) goes once into
+  `steamapps/common/Steamworks Shared`, with app 228980's own install record,
+  and the game names it in its `SharedDepots`. Updates fetch what a game is
+  missing (also for games installed before), `update --check` counts them, and
+  an uninstall removes a shared depot only when no other installed game uses
+  it; the redistributables can't be uninstalled while games use them.
 
 ## 0.1.9 — 2026-12-15
 

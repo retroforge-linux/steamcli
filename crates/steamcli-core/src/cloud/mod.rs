@@ -754,6 +754,8 @@ mod tests {
             frame_tso: String::new(),
             tool_mappings: Vec::new(),
             art: Default::default(),
+            only_shared_depots: false,
+            install_script_keys: false,
         };
         assert_eq!(
             pick_os(None, None, &app(&["windows", "linux"])).unwrap(),

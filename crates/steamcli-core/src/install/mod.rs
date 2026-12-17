@@ -12,6 +12,7 @@ pub mod content;
 pub mod layout;
 pub mod pick;
 mod plan;
+mod shared;
 
 pub use acf::{AppState, InstalledDepot};
 pub use check::{UpdateCheck, check_update, check_updates};
@@ -107,8 +108,23 @@ pub async fn install_app(
 ) -> Result<Outcome> {
     let app_id = app.app_id;
     let _lock = library.lock(app_id)?;
+    // Depots of other apps: their manifests, and where the shared ones go.
+    let owners = shared::owners(session, app).await;
+    let app = &shared::with_owner_manifests(app, &owners);
     let existing = library.app_state(app_id)?;
     let plan = plan::plan(app, existing.as_ref(), owned, opts)?;
+    let mut cdn = None;
+    let shared = shared::install(
+        session,
+        library,
+        app,
+        &owners,
+        &plan,
+        opts.verify,
+        &mut cdn,
+        &progress,
+    )
+    .await?;
     let job = Job {
         session,
         library,
@@ -116,19 +132,34 @@ pub async fn install_app(
         dir: library.app_dir(&plan.install_dir)?,
         plan: &plan,
         existing: existing.as_ref(),
+        shared: shared.depots,
     };
     if plan.todo.is_empty() {
-        return job.settle(plan.keep.clone(), Vec::new());
+        let mut out = job.settle(plan.keep.clone(), Vec::new())?;
+        if shared.changed {
+            out.up_to_date = false;
+            out.downloaded_bytes = progress.downloaded.load(Ordering::Relaxed);
+        }
+        return Ok(out);
     }
-    let conn = session.connection();
-    // Plain-http content servers only when talking to a local test CM.
-    let local_http = conn.endpoint().starts_with("ws://");
-    let cdn = Arc::new(content::servers(conn, session.cell_id, local_http).await?);
+    let cdn = match cdn {
+        Some(cdn) => cdn,
+        None => cdn_for(session).await?,
+    };
     let fetched = job.fetch(&cdn, opts.verify).await?;
     if fetched.jobs.is_empty() {
         return job.settle(fetched.kept, fetched.skipped);
     }
     job.transfer(cdn, fetched, progress).await
+}
+
+/// Content servers for this session. Plain-http ones only when talking to a local test CM.
+async fn cdn_for(session: &Session) -> Result<Arc<depot::Cdn>> {
+    let conn = session.connection();
+    let local_http = conn.endpoint().starts_with("ws://");
+    Ok(Arc::new(
+        content::servers(conn, session.cell_id, local_http).await?,
+    ))
 }
 
 /// One install, update or verify of an app.
@@ -139,6 +170,8 @@ struct Job<'a> {
     dir: PathBuf,
     plan: &'a Plan<'a>,
     existing: Option<&'a AppState>,
+    /// Other apps' depots the game uses from their folders: its `SharedDepots`.
+    shared: Vec<(u32, u32)>,
 }
 
 /// The transfer jobs, and what had to be left out.
@@ -206,7 +239,7 @@ impl Job<'_> {
     ) -> Result<Option<depot::DepotJob>> {
         let (app_id, depot, gid) = (self.app.app_id, p.depot.id, p.manifest.gid);
         let conn = self.session.connection();
-        let key = match content::depot_key(conn, app_id, depot).await {
+        let key = match shared::key(conn, app_id, p.depot).await {
             Ok(k) => k,
             Err(content::KeyError::NotIncluded) => {
                 tracing::info!("depot {depot}: not included in your license, skipped");
@@ -214,7 +247,8 @@ impl Job<'_> {
             }
             Err(content::KeyError::Other(e)) => return Err(e),
         };
-        let code = content::request_code(conn, app_id, depot, gid, &self.plan.branch).await;
+        let code_app = shared::code_app(app_id, p.depot);
+        let code = content::request_code(conn, code_app, depot, gid, &self.plan.branch).await;
         let manifest = content::manifest(cdn, depot, gid, code, &key).await?;
         // The files on disk are trusted to match the old version only for
         // an update; a verify, or a version left unfinished, checks them all.
@@ -313,6 +347,7 @@ impl Job<'_> {
             os: self.plan.os.clone(),
             complete,
             disabled_dlc: self.plan.disabled_dlc.clone(),
+            shared_depots: self.shared.clone(),
         }
     }
 
@@ -374,13 +409,27 @@ fn now() -> u64 {
 }
 
 /// Remove an installed (or partly installed) app: its folder, install
-/// record and cached manifests. A game folder that is a symlink loses the
+/// record and cached manifests, and the shared depots (see [`shared`]) no
+/// other installed game uses. A game folder that is a symlink loses the
 /// link only. Returns what was installed.
 pub fn uninstall(library: &Library, app_id: u32) -> Result<AppState> {
     let _lock = library.lock(app_id)?;
     let state = library
         .app_state(app_id)?
         .ok_or(Error::NotInstalled(app_id))?;
+    // The Steamworks redistributables and the like stay while games use them.
+    let users = shared::used_by(library, app_id)?;
+    if !users.is_empty() {
+        return Err(Error::Config(format!(
+            "{} is used by installed games ({}); it goes when the last of them is uninstalled",
+            state.name,
+            users
+                .iter()
+                .map(u32::to_string)
+                .collect::<Vec<_>>()
+                .join(", ")
+        )));
+    }
     let dir = library.app_entry(&state.install_dir)?;
     match std::fs::symlink_metadata(&dir) {
         Ok(m) if m.file_type().is_symlink() => std::fs::remove_file(&dir),
@@ -394,5 +443,6 @@ pub fn uninstall(library: &Library, app_id: u32) -> Result<AppState> {
     for d in &state.depots {
         library.forget_manifest(d.depot, d.manifest);
     }
+    shared::release(library, &state);
     Ok(state)
 }

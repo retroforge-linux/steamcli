@@ -45,6 +45,53 @@ pub const TINY_GAME: &str = r#""oslist" "windows,linux" }
     }
     "extended" { "x" "y""#;
 
+/// PICS text for app 520 (Ubi Game, not owned: only its depots' keys matter), as Assassin's
+/// Creed Mirage's: its own depot 521; 522, app 710's (a publisher's launcher) with its manifest in
+/// this entry, into the game's folder; 523, a shared install of app 700 (the redistributables),
+/// whose manifest only 700 has; 524, 700's for macOS.
+pub const UBI_GAME: &str = r#""oslist" "linux" }
+    "config" { "installdir" "Ubi Game" }
+    "depots" {
+        "521" { "manifests" { "public" { "gid" "5211" } } }
+        "522" { "manifests" { "public" { "gid" "5221" } } "depotfromapp" "710" }
+        "523" { "depotfromapp" "700" "sharedinstall" "1" }
+        "524" { "config" { "oslist" "macos" } "depotfromapp" "700" "sharedinstall" "1" }
+        "branches" { "public" { "buildid" "1" } }
+    }
+    "extended" { "x" "y""#;
+
+/// PICS text for app 700, shaped like the Steamworks Common Redistributables (228980).
+pub const SHARED_REDIST: &str = r#""oslist" "windows,macos,linux" }
+    "config" { "installdir" "Shared Stuff" "requiredefaultinstallfolder" "1" }
+    "depots" { "onlymountshareddepots" "1"
+        "523" { "manifests" { "public" { "gid" "5231" "size" "700" } } }
+        "524" { "config" { "oslist" "macos" } "manifests" { "public" { "gid" "5241" } } }
+        "525" { "manifests" { "public" { "gid" "5251" } } }
+        "branches" { "public" { "buildid" "7" } }
+    }
+    "extended" { "x" "y""#;
+
+pub fn ubi_files() -> Vec<(&'static str, Vec<u8>)> {
+    vec![("ubi.bin", bytes(7, 3_000))]
+}
+
+pub fn launcher_files() -> Vec<(&'static str, Vec<u8>)> {
+    vec![("Support/Launcher/setup.exe", bytes(8, 1_500))]
+}
+
+pub fn redist_files() -> Vec<(&'static str, Vec<u8>)> {
+    vec![
+        (
+            "_CommonRedist/vcredist/2022/VC_redist.x64.exe",
+            bytes(9, 700),
+        ),
+        (
+            "_CommonRedist/vcredist/2022/installscript.vdf",
+            bytes(10, 60),
+        ),
+    ]
+}
+
 /// Deterministic, non-repeating bytes.
 pub fn bytes(seed: u32, len: usize) -> Vec<u8> {
     let mut x = seed.wrapping_mul(2_654_435_761).wrapping_add(1);
@@ -97,6 +144,9 @@ pub fn publish(cdn: &FakeCdn) {
     cdn.publish(501, 5012, &KEY, REQUEST_CODE, &borrowed(&game_beta()));
     cdn.publish(502, 5021, &KEY, REQUEST_CODE, &borrowed(&windows_files()));
     cdn.publish(503, 5031, &KEY, REQUEST_CODE, &borrowed(&dlc_files()));
+    cdn.publish(521, 5211, &KEY, REQUEST_CODE, &borrowed(&ubi_files()));
+    cdn.publish(522, 5221, &KEY, REQUEST_CODE, &borrowed(&launcher_files()));
+    cdn.publish(523, 5231, &KEY, REQUEST_CODE, &borrowed(&redist_files()));
 }
 
 /// Content servers (the fake CDN), manifest request codes and depot keys.

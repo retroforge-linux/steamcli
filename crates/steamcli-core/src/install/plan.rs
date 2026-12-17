@@ -18,6 +18,9 @@ pub(super) struct Plan<'a> {
     pub todo: Vec<Picked<'a>>,
     /// Installed depots left as they are.
     pub keep: Vec<InstalledDepot>,
+    /// Other apps' depots installed in their folder (`sharedinstall`), each with the manifest
+    /// of the app it comes from: [`super::shared`] installs them.
+    pub shared: Vec<Picked<'a>>,
     /// DLC left out: the record's, plus the owned DLC an install without DLC
     /// skipped.
     pub disabled_dlc: Vec<u32>,
@@ -69,7 +72,9 @@ pub(super) fn plan<'a>(
             os: v.os,
         });
     }
-    let (todo, keep) = split(picked, existing, opts.verify);
+    let (shared, own): (Vec<Picked>, Vec<Picked>) =
+        picked.into_iter().partition(|p| p.depot.shared_install);
+    let (todo, keep) = split(own, existing, opts.verify);
     let install_dir = existing.map_or_else(|| folder_name(app), |e| e.install_dir.clone());
     Ok(Plan {
         os: v.os,
@@ -78,6 +83,7 @@ pub(super) fn plan<'a>(
         install_dir,
         todo,
         keep,
+        shared,
         disabled_dlc,
     })
 }
@@ -162,7 +168,7 @@ fn split<'a>(
 }
 
 /// `config/installdir`, else the name without characters Windows forbids.
-fn folder_name(app: &AppInfo) -> String {
+pub(super) fn folder_name(app: &AppInfo) -> String {
     if !app.install_dir.is_empty() {
         return app.install_dir.clone();
     }
@@ -201,6 +207,8 @@ mod tests {
             frame_tso: String::new(),
             tool_mappings: Vec::new(),
             art: Default::default(),
+            only_shared_depots: false,
+            install_script_keys: false,
         }
     }
 
@@ -218,6 +226,7 @@ mod tests {
             os: os.into(),
             complete: true,
             disabled_dlc: vec![],
+            shared_depots: vec![],
         }
     }
 

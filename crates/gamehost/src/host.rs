@@ -1421,6 +1421,7 @@ mod tests {
             os: "windows".into(),
             complete: true,
             disabled_dlc: Vec::new(),
+            shared_depots: Vec::new(),
         };
         let library = Library::new(lib.path());
         std::fs::create_dir_all(library.steamapps()).unwrap();

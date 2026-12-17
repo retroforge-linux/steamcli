@@ -39,6 +39,12 @@ pub struct AppInfo {
     /// URLs of the game's library art (portrait, header, hero, logo): app info's, with the store's
     /// over it where steamcli asked the store (see [`art`]).
     pub art: Art,
+    /// `depots/onlymountshareddepots`: an app such as the Steamworks Common Redistributables
+    /// (228980), whose depots are only installed for the games that use them (`depotfromapp`).
+    pub only_shared_depots: bool,
+    /// App info names an install script somewhere (a key with `installscript` in its name): what
+    /// Steam's client runs on a game's first start, usually from a file in a depot instead.
+    pub install_script_keys: bool,
 }
 
 /// One entry of a tool list's `extended/app_mappings`: Valve runs `app_id` with `tool` on `platform`.
@@ -90,8 +96,12 @@ pub struct Depot {
     pub low_violence: bool,
     /// Content of this DLC (installed only when it's owned).
     pub dlc_app: Option<u32>,
-    /// Shared from another app (e.g. Steamworks redistributables).
+    /// `depotfromapp`: the content of another app's depot (the Steamworks redistributables,
+    /// a publisher's launcher). Its manifests are this entry's when it lists them, else that app's.
     pub from_app: Option<u32>,
+    /// `sharedinstall` (with `from_app`): installed once, in that app's own folder, for every game
+    /// that uses it, rather than in this game's folder.
+    pub shared_install: bool,
     pub max_size: u64,
     pub manifests: Vec<DepotManifest>,
 }
@@ -176,6 +186,11 @@ pub fn parse(app_id: u32, text: &str) -> Option<AppInfo> {
         frame_tso: frame_tso(common),
         tool_mappings: parse_tool_mappings(info),
         art: art::from_app_info(app_id, common),
+        only_shared_depots: info
+            .obj("depots")
+            .and_then(|d| d.str("onlymountshareddepots"))
+            == Some("1"),
+        install_script_keys: names_install_script(info),
     })
 }
 
@@ -228,6 +243,14 @@ fn split_list(s: Option<&str>) -> Vec<String> {
         .collect()
 }
 
+/// Whether any key, at any depth, names an install script.
+fn names_install_script(o: &vdf::Obj) -> bool {
+    o.iter().any(|(k, v)| {
+        k.to_ascii_lowercase().contains("installscript")
+            || v.as_obj().is_some_and(names_install_script)
+    })
+}
+
 fn parse_depots(info: &vdf::Obj) -> Vec<Depot> {
     let Some(depots) = info.obj("depots") else {
         return Vec::new();
@@ -262,7 +285,11 @@ fn parse_depot(id: u32, o: &vdf::Obj) -> Depot {
         language: config("language"),
         low_violence: config("lowviolence") == "1",
         dlc_app: o.u64("dlcappid").map(|d| d as u32),
-        from_app: o.u64("depotfromapp").map(|a| a as u32),
+        from_app: o.u64("depotfromapp").map(|a| a as u32).filter(|&a| a != 0),
+        // "1"; HLDS (90) has "2" for Half-Life's own depots.
+        shared_install: o.u64("depotfromapp").is_some_and(|a| a != 0)
+            && o.str("sharedinstall")
+                .is_some_and(|v| !v.is_empty() && v != "0"),
         max_size: o.u64("maxsize").unwrap_or(0),
         manifests,
     }
@@ -630,6 +657,57 @@ mod tests {
         assert_eq!(linux.dlc_app, Some(999));
         assert!(linux.manifests.is_empty(), "gid 0 means no manifest");
         assert_eq!(app.depots[2].from_app, Some(228980));
+        assert!(!app.depots[2].shared_install);
+        assert!(!app.only_shared_depots && !app.install_script_keys);
+    }
+
+    /// As Assassin's Creed Mirage (3035570) and the Steamworks Common Redistributables (228980)
+    /// have them (anonymous PICS, 2026-12-17): the Ubisoft Connect depot comes from app 1716750
+    /// with its manifest in the game's own entry; the VC++ redistributable is a shared install of
+    /// 228980, whose manifest only 228980 has.
+    #[test]
+    fn borrowed_and_shared_depots() {
+        let game = r#""appinfo" { "common" { "name" "Assassin's Creed Mirage" "type" "Game" }
+            "depots" {
+                "228988" { "config" { "oslist" "windows" } "depotfromapp" "228980" "sharedinstall" "1" }
+                "3035571" { "config" { "oslist" "windows" "osarch" "64" }
+                            "manifests" { "public" { "gid" "7701461256988246108" } } }
+                "1716751" { "manifests" { "public" { "gid" "736551797744489506" } }
+                            "depotfromapp" "1716750" }
+                "1" { "depotfromapp" "70" "sharedinstall" "2" }
+            } }"#;
+        let app = parse(3035570, game).unwrap();
+        let d = |id: u32| app.depots.iter().find(|d| d.id == id).unwrap();
+        assert_eq!(
+            (d(228988).from_app, d(228988).shared_install),
+            (Some(228980), true)
+        );
+        assert!(d(228988).manifests.is_empty());
+        assert_eq!(
+            (d(1716751).from_app, d(1716751).shared_install),
+            (Some(1716750), false)
+        );
+        assert_eq!(d(1716751).manifests[0].gid, 736551797744489506);
+        assert_eq!(
+            (d(3035571).from_app, d(3035571).shared_install),
+            (None, false)
+        );
+        assert!(d(1).shared_install, "HLDS' \"2\"");
+        assert!(!app.only_shared_depots);
+
+        let redist = r#""appinfo" { "common" { "name" "Steamworks Common Redistributables" "type" "Tool" }
+            "config" { "installdir" "Steamworks Shared" "requiredefaultinstallfolder" "1" }
+            "depots" { "onlymountshareddepots" "1"
+                "228988" { "config" { "oslist" "windows" }
+                           "manifests" { "public" { "gid" "6645201662696499616" "size" "29212173" } } } } }"#;
+        let redist = parse(228980, redist).unwrap();
+        assert!(redist.only_shared_depots);
+        assert_eq!(redist.install_dir, "Steamworks Shared");
+        assert_eq!(redist.depots[0].manifests[0].size, 29212173);
+
+        let scripted =
+            r#""appinfo" { "common" { "name" "x" } "config" { "x" { "InstallScript" "a.vdf" } } }"#;
+        assert!(parse(1, scripted).unwrap().install_script_keys);
     }
 
     #[test]

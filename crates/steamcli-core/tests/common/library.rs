@@ -57,6 +57,8 @@ fn app_text(id: u32) -> Option<String> {
         ),
         441 => ("TF2 Pack", "DLC", r#""parent" "440""#),
         500 => ("Tiny Game", "Game", super::content::TINY_GAME),
+        520 => ("Ubi Game", "Game", super::content::UBI_GAME),
+        700 => ("Shared Redist", "Tool", super::content::SHARED_REDIST),
         600 => ("Tiny DLC", "DLC", r#""parent" "500""#),
         70 => ("Half-Life", "Game", r#""oslist" "windows""#),
         50 => ("Broken", "Game", ""),

@@ -1,6 +1,11 @@
 //! Which depots an install needs: the version for one OS (Linux when the
 //! game has one), 64-bit over 32-bit, the language asked for, and the
 //! owned DLC. Ported from SteamInRust's `pick_depots_for`.
+//!
+//! Depots of other apps (`depotfromapp`) are picked by the same rules, by their entry in this
+//! game's app info: the ones it lists a manifest for go into the game's folder (Ubisoft Connect
+//! in a Ubisoft game); the shared installs (`sharedinstall`) get theirs from the app they come
+//! from (see [`super::shared`]) and go into that app's folder.
 
 use crate::library::appinfo::{AppInfo, Depot, DepotManifest};
 use std::collections::HashSet;
@@ -68,7 +73,9 @@ pub fn pick<'a>(app: &'a AppInfo, want: &Want) -> Vec<Picked<'a>> {
         app.depots
             .iter()
             .filter(|d| was(d) || (os_ok(d) && lang_ok(d, lang)))
-            .filter(|d| !d.low_violence && d.from_app.is_none() && dlc_ok(d))
+            .filter(|d| !d.low_violence && dlc_ok(d))
+            // An app like the Steamworks redistributables keeps only what games put there.
+            .filter(|d| !app.only_shared_depots || was(d))
             .collect()
     };
     let mut out = candidates(want.language);
@@ -111,6 +118,7 @@ mod tests {
             low_violence: false,
             dlc_app: dlc,
             from_app: None,
+            shared_install: false,
             max_size: 0,
             manifests: vec![DepotManifest {
                 branch: "public".into(),
@@ -138,6 +146,8 @@ mod tests {
             frame_tso: String::new(),
             tool_mappings: Vec::new(),
             art: Default::default(),
+            only_shared_depots: false,
+            install_script_keys: false,
         }
     }
 
@@ -146,8 +156,11 @@ mod tests {
     }
 
     fn game() -> AppInfo {
+        // Another app's shared install: no manifest until that app's is filled in.
         let mut shared = depot(17, "", "", "", None);
         shared.from_app = Some(228980);
+        shared.shared_install = true;
+        shared.manifests.clear();
         let mut low = depot(18, "", "", "", None);
         low.low_violence = true;
         let mut no_manifest = depot(19, "", "", "", None);
@@ -247,6 +260,62 @@ mod tests {
             ..want.clone()
         };
         assert_eq!(ids(&game(), &keep), vec![11, 12, 14, 15, 16]);
+    }
+
+    #[test]
+    fn other_apps_depots_go_by_the_same_rules() {
+        let (owned, none) = (HashSet::new(), HashSet::new());
+        let want = Want {
+            os: "windows",
+            language: "english",
+            branch: "public",
+            owned: &owned,
+            installed: &none,
+            dlc: true,
+            disabled_dlc: &none,
+        };
+        // Ubisoft Connect (1716750's depot, its manifest in the game's entry), a redistributable
+        // with the manifest filled in from 228980, and one for another OS.
+        let mut launcher = depot(21, "", "", "", None);
+        launcher.from_app = Some(1716750);
+        let mut redist = depot(22, "windows", "", "", None);
+        (redist.from_app, redist.shared_install) = (Some(228980), true);
+        let mut mac = depot(23, "macos", "", "", None);
+        (mac.from_app, mac.shared_install) = (Some(228980), true);
+        let mut g = game();
+        g.depots.extend([launcher, redist, mac]);
+        assert_eq!(ids(&g, &want), vec![11, 16, 21, 22]);
+    }
+
+    #[test]
+    fn a_shared_app_keeps_only_what_is_installed() {
+        let (owned, none) = (HashSet::new(), HashSet::new());
+        let mut redist = app(vec![
+            depot(228987, "windows", "", "", None),
+            depot(228988, "windows", "", "", None),
+            depot(228989, "windows", "", "", None),
+        ]);
+        redist.only_shared_depots = true;
+        let installed: HashSet<u32> = [228988].into();
+        let want = Want {
+            os: "windows",
+            language: "english",
+            branch: "public",
+            owned: &owned,
+            installed: &installed,
+            dlc: true,
+            disabled_dlc: &none,
+        };
+        assert_eq!(
+            ids(&redist, &want),
+            vec![228988],
+            "not every redistributable"
+        );
+        let nothing = Want {
+            installed: &none,
+            ..want.clone()
+        };
+        assert!(ids(&redist, &nothing).is_empty());
     }
 
     #[test]

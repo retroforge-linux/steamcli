@@ -447,6 +447,7 @@ fn uninstall_removes_a_link_but_not_its_target() {
         os: "linux".into(),
         complete: true,
         disabled_dlc: vec![],
+        shared_depots: vec![],
     };
     install::acf::write(&library.app_manifest(7), &state, STEAM_ID).unwrap();
 
@@ -592,4 +593,176 @@ async fn check_reports_each_game_on_its_own() {
         "{:?}",
         results[2].1
     );
+}
+
+const UBI: u32 = 520;
+const REDIST: u32 = 700;
+
+impl Env {
+    async fn install_app(&self, app_id: u32) -> Result<Outcome, Error> {
+        install::install(
+            &self.session,
+            &self.library,
+            app_id,
+            &self.owned,
+            &Options::default(),
+            Arc::default(),
+        )
+        .await
+    }
+
+    fn redist_dir(&self) -> PathBuf {
+        self.library.common().join("Shared Stuff")
+    }
+
+    /// (depot, app id) of every manifest request code asked for.
+    fn code_requests(&self) -> Vec<(u32, u32)> {
+        self._cm
+            .received()
+            .iter()
+            .filter(|p| {
+                p.header.target_job_name() == "ContentServerDirectory.GetManifestRequestCode#1"
+            })
+            .map(|p| {
+                let r: proto::CContentServerDirectoryGetManifestRequestCodeRequest =
+                    p.body().unwrap();
+                (r.depot_id(), r.app_id())
+            })
+            .collect()
+    }
+}
+
+/// Assassin's Creed Mirage's layout: its own depot, Ubisoft Connect (another app's depot whose
+/// manifest the game lists) in the game's folder, and a Steamworks redistributable (a shared
+/// install) in the redistributables' own folder and record.
+#[tokio::test]
+async fn other_apps_depots_go_where_steam_puts_them() {
+    let env = env().await;
+
+    let out = env.install_app(UBI).await.unwrap();
+
+    assert!(!out.up_to_date);
+    let game = env.library.common().join("Ubi Game");
+    for (name, data) in content::ubi_files()
+        .iter()
+        .chain(&content::launcher_files())
+    {
+        assert_eq!(&std::fs::read(game.join(name)).unwrap(), data, "{name}");
+    }
+    for (name, data) in content::redist_files() {
+        assert_eq!(
+            std::fs::read(env.redist_dir().join(name)).unwrap(),
+            data,
+            "{name}"
+        );
+        assert!(!game.join(name).exists(), "not in the game's folder");
+    }
+    let state = env.library.app_state(UBI).unwrap().unwrap();
+    let depots: Vec<(u32, u64)> = state.depots.iter().map(|d| (d.depot, d.manifest)).collect();
+    assert_eq!(depots, vec![(521, 5211), (522, 5221)]);
+    assert_eq!(state.shared_depots, vec![(523, REDIST)]);
+    // The redistributables' own record, as Steam keeps it: only what games use (not 524, 525).
+    let redist = env.library.app_state(REDIST).unwrap().unwrap();
+    assert_eq!(
+        (
+            redist.name.as_str(),
+            redist.install_dir.as_str(),
+            redist.build_id
+        ),
+        ("Shared Redist", "Shared Stuff", 7)
+    );
+    let depots: Vec<(u32, u64)> = redist
+        .depots
+        .iter()
+        .map(|d| (d.depot, d.manifest))
+        .collect();
+    assert_eq!(depots, vec![(523, 5231)]);
+    assert!(redist.complete);
+    assert!(env.library.cached_manifest(523, 5231).is_some());
+    // Request codes: a borrowed depot's with the app it comes from.
+    let mut codes = env.code_requests();
+    codes.sort_unstable();
+    assert_eq!(codes, vec![(521, UBI), (522, 710), (523, REDIST)]);
+
+    // Nothing to do the second time, for the game or its shared depot.
+    let chunks = env.cdn.chunk_requests();
+    let again = env.install_app(UBI).await.unwrap();
+    assert!(again.up_to_date);
+    assert_eq!(env.cdn.chunk_requests(), chunks);
+    // An update of the redistributables keeps to what is installed.
+    assert!(env.install_app(REDIST).await.unwrap().up_to_date);
+    assert_eq!(env.cdn.chunk_requests(), chunks);
+}
+
+#[tokio::test]
+async fn a_shared_app_alone_has_nothing_to_install() {
+    let env = env().await;
+
+    let result = env.install_app(REDIST).await;
+
+    assert!(matches!(result, Err(Error::NoContent { .. })), "{result:?}");
+    assert!(env.library.app_state(REDIST).unwrap().is_none());
+}
+
+#[tokio::test]
+async fn a_shared_depot_missing_from_an_install_comes_with_the_next_update() {
+    let env = env().await;
+    env.install_app(UBI).await.unwrap();
+    // As installed before steamcli knew shared depots: none, and not named by the game.
+    install::uninstall(&env.library, UBI).unwrap();
+    assert!(!env.redist_dir().exists());
+    env.install_app(UBI).await.unwrap();
+    let mut state = env.library.app_state(UBI).unwrap().unwrap();
+    state.shared_depots.clear();
+    install::acf::write(&env.library.app_manifest(UBI), &state, STEAM_ID).unwrap();
+    std::fs::remove_file(env.library.app_manifest(REDIST)).unwrap();
+    std::fs::remove_dir_all(env.redist_dir()).unwrap();
+    let check = install::check_update(&env.session, &env.library, UBI, &env.owned)
+        .await
+        .unwrap();
+    assert!(check.update, "the shared depot is missing");
+
+    let out = env.install_app(UBI).await.unwrap();
+
+    assert!(!out.up_to_date);
+    assert!(env.redist_dir().join("_CommonRedist").exists());
+    let state = env.library.app_state(UBI).unwrap().unwrap();
+    assert_eq!(state.shared_depots, vec![(523, REDIST)]);
+}
+
+#[tokio::test]
+async fn a_shared_depot_stays_while_another_game_uses_it() {
+    let env = env().await;
+    env.install_app(UBI).await.unwrap();
+    // Another installed game naming the same shared depot.
+    let other = AppState {
+        app_id: 530,
+        name: "Other Game".into(),
+        install_dir: "Other Game".into(),
+        ..env.library.app_state(UBI).unwrap().unwrap()
+    };
+    install::acf::write(&env.library.app_manifest(530), &other, STEAM_ID).unwrap();
+    let redist_file = env
+        .redist_dir()
+        .join("_CommonRedist/vcredist/2022/VC_redist.x64.exe");
+    // The redistributables themselves can't go while games use them.
+    assert!(matches!(
+        install::uninstall(&env.library, REDIST),
+        Err(Error::Config(_))
+    ));
+
+    install::uninstall(&env.library, UBI).unwrap();
+
+    assert!(redist_file.exists(), "Other Game still uses it");
+    assert!(env.library.app_state(REDIST).unwrap().is_some());
+
+    install::uninstall(&env.library, 530).unwrap();
+
+    assert!(!redist_file.exists());
+    assert!(!env.redist_dir().exists(), "its emptied folders go too");
+    assert!(
+        env.library.app_state(REDIST).unwrap().is_none(),
+        "last depot gone"
+    );
+    assert!(env.library.cached_manifest(523, 5231).is_none());
 }

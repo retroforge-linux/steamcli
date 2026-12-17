@@ -42,6 +42,10 @@ pub struct AppState {
     /// DLC left out (Steam's `UserConfig/DisabledDLC`): updates don't add
     /// them, and the game is told they aren't installed.
     pub disabled_dlc: Vec<u32>,
+    /// Steam's `SharedDepots`: other apps' depots this game uses, installed once in that app's
+    /// folder and listed in that app's own record (`depotfromapp` with `sharedinstall`): (depot,
+    /// app), by depot.
+    pub shared_depots: Vec<(u32, u32)>,
 }
 
 /// Read an app manifest. `Ok(None)` when there is none; an error when
@@ -58,6 +62,15 @@ pub fn read(path: &Path) -> std::io::Result<Option<AppState>> {
             "not a valid app manifest (remove it to start over)",
         )
     })
+}
+
+/// The account a record names (`LastOwner`), 0 when it can't be read.
+pub fn last_owner(path: &Path) -> u64 {
+    std::fs::read_to_string(path)
+        .ok()
+        .and_then(|t| vdf::parse(&t).ok())
+        .and_then(|d| d.obj("AppState")?.u64("LastOwner"))
+        .unwrap_or(0)
 }
 
 /// `None` if it isn't an app manifest.
@@ -82,7 +95,18 @@ pub fn parse(text: &str) -> Option<AppState> {
             .to_lowercase(),
         complete: flags & FULLY_INSTALLED != 0 && flags & UPDATE_STARTED == 0,
         disabled_dlc: user_str("DisabledDLC").map(app_list).unwrap_or_default(),
+        shared_depots: parse_shared(s.obj("SharedDepots")),
     })
+}
+
+fn parse_shared(section: Option<&Obj>) -> Vec<(u32, u32)> {
+    let mut shared: Vec<(u32, u32)> = section
+        .into_iter()
+        .flat_map(|o| o.iter())
+        .filter_map(|(depot, app)| Some((depot.parse().ok()?, app.as_str()?.parse().ok()?)))
+        .collect();
+    shared.sort_unstable();
+    shared
 }
 
 /// Steam's comma-separated app list, sorted.
@@ -140,8 +164,31 @@ fn merge(old: Obj, state: &AppState, owner: u64) -> Obj {
         .set("buildid", text(state.build_id.to_string()))
         .set("LastOwner", text(owner.to_string()))
         .set("InstalledDepots", Value::Obj(depots_obj(&state.depots)))
+        .set_or_drop("SharedDepots", shared_obj(&state.shared_depots))
         .set("UserConfig", Value::Obj(user))
         .set("MountedConfig", Value::Obj(mounted))
+}
+
+/// `"<depot>" "<app>"`, as Steam writes `SharedDepots`; `None` without any.
+fn shared_obj(shared: &[(u32, u32)]) -> Option<Obj> {
+    (!shared.is_empty()).then(|| {
+        shared.iter().fold(Obj::default(), |o, (depot, app)| {
+            o.with(&depot.to_string(), app.to_string())
+        })
+    })
+}
+
+trait SetOrDrop {
+    fn set_or_drop(self, key: &str, value: Option<Obj>) -> Self;
+}
+
+impl SetOrDrop for Obj {
+    fn set_or_drop(self, key: &str, value: Option<Obj>) -> Self {
+        match value {
+            Some(v) => self.set(key, Value::Obj(v)),
+            None => self.without(key),
+        }
+    }
 }
 
 /// Installed; an update under way (with the old version on disk); or a
@@ -222,6 +269,7 @@ mod tests {
             os: "windows".into(),
             complete: true,
             disabled_dlc: vec![998, 1001],
+            shared_depots: vec![(228988, 228980), (228989, 228980)],
         }
     }
 
@@ -238,6 +286,18 @@ mod tests {
         assert!(text.contains("\"LastOwner\"\t\t\"7656\""));
         assert!(text.contains("\"platform_override_dest\"\t\t\"linux\""));
         assert!(text.contains("\"DisabledDLC\"\t\t\"998,1001\""));
+        // As Steam writes it (Dota 2's record): depot, then the app it comes from.
+        let doc = vdf::parse(&text).unwrap();
+        let shared = doc.path(&["AppState", "SharedDepots"]).unwrap();
+        assert_eq!(shared.str("228988"), Some("228980"));
+        // None left: the section goes.
+        let none = AppState {
+            shared_depots: vec![],
+            ..state()
+        };
+        write(&path, &none, 7656).unwrap();
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(!text.contains("SharedDepots"), "{text}");
     }
 
     #[test]
