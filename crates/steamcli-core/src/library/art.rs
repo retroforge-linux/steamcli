@@ -7,6 +7,10 @@
 //! header and hero of every game it sells, including the `portrait.png` Valve made for old games,
 //! whose app info has no library art at all; it has no logo. The store's answer wins where it has
 //! one, app info fills the rest.
+//!
+//! A game with no library hero (Fable Anniversary, 288470: no `library_hero` in app info or the
+//! store, none under the fixed name on the CDN) has a `common/store_screenshot` instead: the
+//! screenshot Steam's client shows behind its page. It stands in as the hero.
 
 use super::AppInfo;
 use crate::Result;
@@ -68,7 +72,15 @@ pub(crate) fn from_app_info(app_id: u32, common: &vdf::Obj) -> Art {
             .and_then(localized)
             .map(|file| app_url(app_id, file))
             .unwrap_or_default(),
-        hero: image("library_hero"),
+        hero: Some(image("library_hero"))
+            .filter(|h| !h.is_empty())
+            .or_else(|| {
+                common
+                    .str("store_screenshot")
+                    .filter(|f| !f.is_empty())
+                    .map(|f| app_url(app_id, f))
+            })
+            .unwrap_or_default(),
         logo: image("library_logo"),
     }
 }
@@ -230,6 +242,33 @@ mod tests {
         assert_eq!(art.header, format!("{CDN}steam/apps/220900/header.jpg"));
         assert_eq!((art.portrait, art.hero, art.logo), Default::default());
         assert_eq!(from_app_info(480, &common("")), Art::default());
+    }
+
+    /// Fable Anniversary (288470), as its app info is (anonymous PICS, 2026-12-17): a portrait and
+    /// a header, no hero or logo anywhere, a store screenshot.
+    #[test]
+    fn a_game_without_a_hero_shows_its_store_screenshot() {
+        let fable = r#""header_image" { "english" "header.jpg" }
+            "library_assets" { "library_capsule" "en" }
+            "library_assets_full" { "library_capsule" { "image" { "english" "library_600x900.jpg" }
+                                                        "image2x" { "english" "library_600x900_2x.jpg" } } }
+            "store_screenshot" "ss_5bbac59718c99529bfa8b79364b8bf89268228da.jpg""#;
+        let art = from_app_info(288470, &common(fable));
+        let base = format!("{CDN}steam/apps/288470/");
+        assert_eq!(art.portrait, format!("{base}library_600x900.jpg"));
+        assert_eq!(art.header, format!("{base}header.jpg"));
+        assert_eq!(
+            art.hero,
+            format!("{base}ss_5bbac59718c99529bfa8b79364b8bf89268228da.jpg")
+        );
+        assert_eq!(art.logo, "");
+        // A real hero wins over the screenshot.
+        let both = r#""library_assets_full" { "library_hero" { "image" { "english" "h/library_hero.jpg" } } }
+            "store_screenshot" "ss_1.jpg""#;
+        assert_eq!(
+            from_app_info(288470, &common(both)).hero,
+            format!("{base}h/library_hero.jpg")
+        );
     }
 
     #[test]

@@ -34,6 +34,8 @@
   missing (also for games installed before), `update --check` counts them, and
   an uninstall removes a shared depot only when no other installed game uses
   it; the redistributables can't be uninstalled while games use them.
+- A game with no library hero image shows its store screenshot there, as
+  Steam's client does (Fable Anniversary).
 
 ## 0.1.9 — 2026-12-15
 
