@@ -48,15 +48,12 @@ async fn main() {
             with_library(&cli, |l| commands::workshop::run(cmd, l, out)).await
         }
         Command::Game(cli::GameCommand::Run(args)) => {
-            match commands::install::open_library(cli.library.clone()) {
-                // The game's exit code is ours.
-                Ok(l) => match commands::game::run(args, l, out).await {
-                    Ok(code) => {
-                        let _ = std::io::stdout().flush();
-                        std::process::exit(code);
-                    }
-                    Err(e) => Err(e),
-                },
+            // The game's exit code is ours.
+            match commands::game::run(args, cli.library.clone(), out).await {
+                Ok(code) => {
+                    let _ = std::io::stdout().flush();
+                    std::process::exit(code);
+                }
                 Err(e) => Err(e),
             }
         }

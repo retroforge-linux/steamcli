@@ -528,3 +528,70 @@ async fn terminal_json_login_cancelled_by_sigint() {
         "no prompts with --json"
     );
 }
+
+/// `game run` with only `--install-dir` (as RetroForge starts games): the game's install
+/// record is read from the library that folder sits in, not steamcli's own.
+#[tokio::test]
+async fn game_run_reads_the_install_record_beside_its_install_dir() {
+    let env = env().await;
+    env.save_credentials();
+    let lib = tempfile::tempdir().unwrap();
+    let data = tempfile::tempdir().unwrap();
+    let dir = lib.path().join("steamapps/common/Tiny Game");
+    std::fs::create_dir_all(&dir).unwrap();
+    let record = lib.path().join("steamapps/appmanifest_500.acf");
+    let run = |log: &std::path::Path| {
+        let mut cmd = env.command(&[
+            "game",
+            "run",
+            "500",
+            "--offline",
+            "--install-dir",
+            dir.to_str().unwrap(),
+            "--",
+            "true",
+        ]);
+        cmd.env_remove("STEAMCLI_LIBRARY")
+            .env("STEAMCLI_DATA_DIR", data.path())
+            .env("STEAMINRUST_STEAMCLIENT_LOG", log);
+        cmd
+    };
+
+    // No record yet: the run's log names the path it tried.
+    let log = data.path().join("first.log");
+    let mut cmd = run(&log);
+    let out = tokio::task::spawn_blocking(move || cmd.output().unwrap())
+        .await
+        .unwrap();
+    assert!(out.status.success(), "{}", text(&out.stderr));
+    let said = std::fs::read_to_string(&log).unwrap();
+    assert!(
+        said.contains(&format!("no install record at {}", record.display())),
+        "{said}"
+    );
+
+    std::fs::write(
+        &record,
+        "\"AppState\"\n{\n\t\"appid\"\t\t\"500\"\n\t\"name\"\t\t\"Tiny Game\"\n\
+         \t\"StateFlags\"\t\t\"4\"\n\t\"installdir\"\t\t\"Tiny Game\"\n\
+         \t\"InstalledDepots\"\n\t{\n\
+         \t\t\"501\"\n\t\t{\n\t\t\t\"manifest\"\t\t\"11\"\n\t\t\t\"size\"\t\t\"1\"\n\t\t}\n\
+         \t\t\"502\"\n\t\t{\n\t\t\t\"manifest\"\t\t\"12\"\n\t\t\t\"size\"\t\t\"1\"\n\t\t}\n\
+         \t}\n}\n",
+    )
+    .unwrap();
+    let log = data.path().join("second.log");
+    let mut cmd = run(&log);
+    let out = tokio::task::spawn_blocking(move || cmd.output().unwrap())
+        .await
+        .unwrap();
+    assert!(out.status.success(), "{}", text(&out.stderr));
+    let said = std::fs::read_to_string(&log).unwrap();
+    assert!(
+        said.contains(&format!(
+            "install record {}: 2 depot(s) installed",
+            record.display()
+        )),
+        "{said}"
+    );
+}

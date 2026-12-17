@@ -119,6 +119,10 @@ lobbies and P2P, leaderboards, auth tickets, Workshop, inventory, the server
 browser and game servers, and the game's legacy CD keys (which Ubisoft Connect
 checks). Steam shows the game as played and counts its time.
 
+Without `--library`, the library is the one `--install-dir` sits in
+(`<library>/steamapps/common/<game>`); its install record and `userdata` are
+the game's.
+
 The game finds steamcli through `steamclient.so`, which the release archives
 carry under `steamclient/<sdk>/`. Link each where its loader looks:
 

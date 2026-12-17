@@ -9,15 +9,18 @@ use crate::cli::GameRunArgs;
 use anyhow::Context;
 use gamehost::host::{Game, Host};
 use std::os::unix::process::ExitStatusExt;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 use steamcli_core::install::Library;
 
 /// Signing in may not keep a game waiting longer than this; it starts offline instead.
 const LOGON_TIMEOUT: Duration = Duration::from_secs(20);
 
-/// Runs the game; its exit code (128 + signal when a signal ended it).
-pub async fn run(args: &GameRunArgs, library: Library, out: Output) -> anyhow::Result<i32> {
+/// Runs the game; its exit code (128 + signal when a signal ended it). `library`: the one
+/// asked for (`--library`, `STEAMCLI_LIBRARY`), if any.
+pub async fn run(args: &GameRunArgs, library: Option<PathBuf>, out: Output) -> anyhow::Result<i32> {
     let app_id = args.app_id;
+    let library = game_library(library, args.install_dir.as_deref())?;
     let install_dir = match &args.install_dir {
         Some(dir) => dir.clone(),
         None => {
@@ -35,6 +38,12 @@ pub async fn run(args: &GameRunArgs, library: Library, out: Output) -> anyhow::R
     let creds = blocking(move || Ok(store.load()?))
         .await?
         .ok_or(steamcli_core::Error::NotLoggedIn)?;
+    // For the run's log: what the game will be told is installed, or where the record wasn't.
+    let mut notes = vec![install_record_note(&library, app_id)];
+    notes.extend(stranded_userdata(&library, creds.steam_id, app_id));
+    for n in &notes {
+        tracing::info!("app {app_id}: {n}");
+    }
     let config = steamcli_core::paths::config_dir()?;
     let runtime = socket_parent()?;
     let game = Game {
@@ -78,6 +87,9 @@ pub async fn run(args: &GameRunArgs, library: Library, out: Output) -> anyhow::R
             log
         }
     };
+    for n in &notes {
+        log_line(&log, &format!("steamcli: app {app_id}: {n}"));
+    }
     // What Steam gives a game it starts; a launcher's own values win.
     for var in ["SteamAppId", "SteamGameId"] {
         if std::env::var_os(var).is_none() {
@@ -122,6 +134,88 @@ pub async fn run(args: &GameRunArgs, library: Library, out: Output) -> anyhow::R
         )?;
     }
     Ok(code)
+}
+
+/// The game's library: the one asked for; else the one `--install-dir` sits in
+/// (`<library>/steamapps/common/<dir>`), which holds the game's install record and the
+/// `userdata` that Cloud sync uses; else steamcli's own.
+fn game_library(given: Option<PathBuf>, install_dir: Option<&Path>) -> anyhow::Result<Library> {
+    match given.or_else(|| install_dir.and_then(library_of)) {
+        Some(root) => Ok(Library::new(root)),
+        None => super::install::open_library(None),
+    }
+}
+
+/// `<library>` of an install folder `<library>/steamapps/common/<dir>`.
+fn library_of(install_dir: &Path) -> Option<PathBuf> {
+    let dir = std::path::absolute(install_dir).ok()?;
+    let common = dir.parent()?;
+    let steamapps = common.parent()?;
+    let named = |p: &Path, name: &str| {
+        p.file_name()
+            .is_some_and(|n| n.to_string_lossy().eq_ignore_ascii_case(name))
+    };
+    (named(common, "common") && named(steamapps, "steamapps"))
+        .then(|| steamapps.parent().map(Path::to_path_buf))
+        .flatten()
+}
+
+/// What the game's install record (`appmanifest_<app>.acf`) says, or why there is none: the
+/// game's installed depots (ISteamApps::GetInstalledDepots) come from it.
+fn install_record_note(library: &Library, app_id: u32) -> String {
+    let path = library.app_manifest(app_id);
+    match library.app_state(app_id) {
+        Ok(Some(s)) => format!(
+            "install record {}: {} depot(s) installed",
+            path.display(),
+            s.depots.len()
+        ),
+        Ok(None) => format!(
+            "no install record at {}: the game is told none of its depots is installed",
+            path.display()
+        ),
+        Err(e) => format!(
+            "can't read the install record {} ({e}): the game is told none of its depots is installed",
+            path.display()
+        ),
+    }
+}
+
+/// Before steamcli took the library from `--install-dir`, a game run with only that option
+/// kept its Steam API files (`userdata/<account>/<app>`: saves through ISteamRemoteStorage)
+/// in steamcli's own library. Nothing is moved; this says where they are.
+fn stranded_userdata(library: &Library, steam_id: u64, app_id: u32) -> Option<String> {
+    let own = Library::default_root().ok()?;
+    let user = |root: &Path| {
+        root.join("userdata")
+            .join((steam_id & 0xFFFF_FFFF).to_string())
+            .join(app_id.to_string())
+    };
+    let old = user(&own);
+    let has_files = std::fs::read_dir(&old).is_ok_and(|mut d| d.next().is_some());
+    (library.root() != own && has_files).then(|| {
+        format!(
+            "earlier runs kept this game's Steam API files in {}; it now uses {} (what Cloud sync uses); nothing was moved",
+            old.display(),
+            user(library.root()).display()
+        )
+    })
+}
+
+/// One line of steamcli's own in the run's log, beside the library's.
+fn log_line(log: &Path, line: &str) {
+    use std::io::Write;
+    let t = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis())
+        .unwrap_or(0);
+    if let Ok(mut f) = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(log)
+    {
+        let _ = writeln!(f, "[{t} steamcli] {line}");
+    }
 }
 
 /// `<data>/games/<app id>.log`, empty, the last run's moved to `.log.old`.
@@ -174,7 +268,32 @@ fn socket_parent() -> anyhow::Result<std::path::PathBuf> {
 
 #[cfg(test)]
 mod tests {
-    use super::unanswered;
+    use super::*;
+
+    #[test]
+    fn library_comes_from_the_install_dir() {
+        let lib = |dir: &str| library_of(Path::new(dir));
+        assert_eq!(
+            lib("/home/player/.local/share/Steam/steamapps/common/Assassin's Creed Mirage"),
+            Some(PathBuf::from("/home/player/.local/share/Steam"))
+        );
+        assert_eq!(lib("/g/SteamApps/common/Game/"), Some(PathBuf::from("/g")));
+        // Anywhere else: no library to go by.
+        assert_eq!(lib("/games/Mirage"), None);
+        assert_eq!(lib("/g/steamapps/Mirage"), None);
+        // A relative folder is taken from here.
+        let here = std::env::current_dir().unwrap();
+        assert_eq!(lib("steamapps/common/Game"), Some(here));
+        // --library (or STEAMCLI_LIBRARY) still wins.
+        let given = game_library(
+            Some("/l".into()),
+            Some(Path::new("/g/steamapps/common/Game")),
+        )
+        .unwrap();
+        assert_eq!(given.root(), Path::new("/l"));
+        let derived = game_library(None, Some(Path::new("/g/steamapps/common/Game"))).unwrap();
+        assert_eq!(derived.root(), Path::new("/g"));
+    }
 
     #[test]
     fn sums_up_what_was_not_answered() {

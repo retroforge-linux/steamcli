@@ -17,6 +17,14 @@
   free-weekend, family-shared or timed-trial copy, no DLC downloading, no
   steam:// command line) are now given on purpose, so they no longer show up as
   unanswered calls.
+- `game run --install-dir <library>/steamapps/common/<game>` without `--library`
+  uses the library that folder is in, not steamcli's own: the game's install
+  record (its depots, DLC left out) and its `userdata` (Steam API saves,
+  screenshots, Steam Input) come from there, the same `userdata` Cloud sync
+  uses. Before, the game was told none of its depots was installed. The run's
+  log names the install record read, or the path where none was found; if
+  earlier runs left Steam API files in steamcli's own library, the log says
+  where (nothing is moved).
 
 ## 0.1.9 — 2026-12-15
 
