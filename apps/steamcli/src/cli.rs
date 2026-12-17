@@ -206,6 +206,11 @@ pub enum AppsCommand {
     List(ListArgs),
     /// Show an app's platforms, branches, depots and Steam Cloud quota.
     Info(InfoArgs),
+    /// The apps you own that need more than their own depots: other apps' depots
+    /// (`depotfromapp`, the Steamworks redistributables, a publisher's launcher) and
+    /// install scripts (named in app info, or in the kept manifests of an installed
+    /// game). Changes nothing.
+    Survey(ListArgs),
 }
 
 #[derive(Debug, Args)]

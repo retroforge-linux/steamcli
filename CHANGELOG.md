@@ -36,6 +36,9 @@
   it; the redistributables can't be uninstalled while games use them.
 - A game with no library hero image shows its store screenshot there, as
   Steam's client does (Fable Anniversary).
+- `steamcli apps survey` lists the apps you own that use other apps' depots or
+  install scripts (named in app info, or flagged in an installed game's
+  manifests). It changes nothing.
 
 ## 0.1.9 — 2026-12-15
 

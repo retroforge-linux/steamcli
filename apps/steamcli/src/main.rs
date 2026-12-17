@@ -28,7 +28,7 @@ async fn main() {
         Command::Login(args) => commands::login::run(args, out).await,
         Command::Logout => commands::account::logout(out).await,
         Command::Whoami => commands::account::whoami(out).await,
-        Command::Apps(cmd) => commands::apps::run(cmd, out).await,
+        Command::Apps(cmd) => commands::apps::run(cmd, cli.library.clone(), out).await,
         Command::Install(args) => {
             with_library(&cli, |l| commands::install::install(args, l, out)).await
         }
@@ -151,6 +151,7 @@ fn command_name(command: &Command) -> &'static str {
         Command::Whoami => "whoami",
         Command::Apps(cli::AppsCommand::List(_)) => "apps list",
         Command::Apps(cli::AppsCommand::Info(_)) => "apps info",
+        Command::Apps(cli::AppsCommand::Survey(_)) => "apps survey",
         Command::Install(_) => "install",
         Command::Update(_) => "update",
         Command::Verify(_) => "verify",
