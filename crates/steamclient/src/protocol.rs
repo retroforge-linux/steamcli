@@ -265,6 +265,33 @@ pub enum Request {
     OwnershipTicket {
         app_id: u32,
     },
+    /// The legacy CD keys Steam keeps for these apps (the game and its DLC):
+    /// `ISteamApps`' "proof of purchase" keys, which a publisher's launcher
+    /// (Ubisoft Connect) activates. Answered with [`Reply::LegacyKeys`].
+    LegacyKeys {
+        apps: Vec<u32>,
+    },
+}
+
+/// One app's legacy CD key as Steam gave it.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct LegacyKey {
+    pub app_id: u32,
+    /// EResult (1 = OK); anything else means no key.
+    pub eresult: i32,
+    pub key: Secret,
+}
+
+/// A secret (a CD key): crosses the socket as a plain string, but `{:?}` shows
+/// only its length, so it never ends up in a log.
+#[derive(Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct Secret(pub String);
+
+impl std::fmt::Debug for Secret {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "<secret, {} bytes>", self.0.len())
+    }
 }
 
 /// What a game server tells Steam about itself.
@@ -675,6 +702,10 @@ pub enum Reply {
         eresult: i32,
         steam_id: u64,
         public_ip: u32,
+    },
+    /// One per app asked, in the order asked.
+    LegacyKeys {
+        keys: Vec<LegacyKey>,
     },
     Ok,
     Err {

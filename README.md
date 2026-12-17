@@ -116,7 +116,8 @@ other devices" in Steam's Steam Guard settings.
 the command and answers the game's Steam calls until it exits, with the game's
 exit code: achievements and stats, friends and their status, rich presence,
 lobbies and P2P, leaderboards, auth tickets, Workshop, inventory, the server
-browser and game servers. Steam shows the game as played and counts its time.
+browser and game servers, and the game's legacy CD keys (which Ubisoft Connect
+checks). Steam shows the game as played and counts its time.
 
 The game finds steamcli through `steamclient.so`, which the release archives
 carry under `steamclient/<sdk>/`. Link each where its loader looks:
@@ -132,7 +133,8 @@ The library talks to steamcli over a private socket named in
 gets no Steam. Without a connection (or with `--offline`) the game still
 starts as the saved account: stats come from the last time online, and new
 ones and the time played are kept in `<config>/offline/` and sent once a later
-run reaches Steam.
+run reaches Steam. The ownership tickets and CD keys Steam last gave are kept
+there too (owner-only files), for games that check them at every start.
 
 ## JSON output (for frontends)
 

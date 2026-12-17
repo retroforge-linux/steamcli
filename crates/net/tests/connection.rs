@@ -244,3 +244,56 @@ async fn notifications_and_plain_messages_are_sent() {
     assert_eq!(plain.body, vec![9, 9]);
     assert!(conn.endpoint().starts_with("ws://127.0.0.1:"));
 }
+
+#[tokio::test]
+async fn plain_request_gets_its_plain_reply() {
+    let cm = FakeCm::start().await;
+    cm.on_emsg(emsg::CLIENT_GET_LEGACY_GAME_KEY, |req| {
+        // Unsolicited first: an older-format message no job waits for is dropped.
+        let stray = Reply::raw(net::Packet::encode_plain(
+            emsg::CLIENT_GET_LEGACY_GAME_KEY_RESPONSE,
+            0,
+            0,
+            &[0],
+        ));
+        let mut body = req.body.clone();
+        body.extend_from_slice(&[1, 0, 0, 0]);
+        vec![
+            stray,
+            Reply::plain_to_job(emsg::CLIENT_GET_LEGACY_GAME_KEY_RESPONSE, req, &body),
+        ]
+    });
+    let (conn, mut events) = connect(&cm).await;
+    conn.set_session(76561197960287930, 1234);
+
+    let reply = conn
+        .request_plain(emsg::CLIENT_GET_LEGACY_GAME_KEY, &480u32.to_le_bytes())
+        .await
+        .unwrap();
+    assert!(reply.plain);
+    assert_eq!(reply.emsg, emsg::CLIENT_GET_LEGACY_GAME_KEY_RESPONSE);
+    assert_eq!(reply.body, [224, 1, 0, 0, 1, 0, 0, 0]);
+    // The request carried a job and the session, in the older header.
+    let sent = cm.wait_for(emsg::CLIENT_GET_LEGACY_GAME_KEY).await;
+    assert!(sent.plain);
+    assert_eq!(sent.body, 480u32.to_le_bytes());
+    assert_ne!(sent.header.jobid_source(), NO_JOB);
+    assert_eq!(sent.header.steamid(), 76561197960287930);
+    assert_eq!(sent.header.client_sessionid(), 1234);
+    assert!(
+        tokio::time::timeout(std::time::Duration::from_millis(100), events.recv())
+            .await
+            .is_err(),
+        "older-format messages never reach the event stream"
+    );
+}
+
+#[tokio::test]
+async fn plain_request_fails_when_disconnected() {
+    assert!(matches!(
+        Connection::closed()
+            .request_plain(emsg::CLIENT_GET_LEGACY_GAME_KEY, &[0; 4])
+            .await,
+        Err(Error::Disconnected)
+    ));
+}

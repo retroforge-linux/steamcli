@@ -8,7 +8,7 @@
 
 #![allow(clippy::not_unsafe_ptr_arg_deref)]
 
-use crate::protocol::{Reply, Request, Session};
+use crate::protocol::{LegacyKey, Reply, Request, Secret, Session};
 use crate::state::{self, Bytes, Global, cb, lock};
 use crate::vt::Fp;
 use std::ffi::{CStr, c_char, c_void};
@@ -91,6 +91,8 @@ pub fn imp(kind: &str, name: &str) -> Option<Fp> {
         ("ISteamApps", "GetLaunchQueryParam") => f!(empty_str),
         ("ISteamApps", "GetAppBuildId") => f!(a_build_id),
         ("ISteamApps", "SetDlcContext") => f!(yes),
+        ("ISteamApps", "RequestAppProofOfPurchaseKey") => f!(a_request_key),
+        ("ISteamApps", "RequestAllProofOfPurchaseKeys") => f!(a_request_all_keys),
 
         // ISteamFriends
         ("ISteamFriends", "GetPersonaName") => f!(fr_persona_name),
@@ -698,6 +700,104 @@ extern "C" fn a_install_dir(_t: This, app: u32, buf: *mut c_char, len: u32) -> u
 extern "C" fn a_installed(_t: This, app: u32) -> bool {
     lock().app_id() == app
 }
+
+/// RequestAppProofOfPurchaseKey(app): the legacy CD key Steam keeps for the game or one of
+/// its DLC, in an AppProofOfPurchaseKeyResponse_t; without one, Steam's EResult and no key.
+extern "C" fn a_request_key(t: This, app: u32) {
+    // ISteamApps 005-007 (SDK 1.18-1.36) take the callback's older form.
+    let old = crate::vt::version_of(t).is_some_and(|(_, n)| n < 8);
+    std::thread::spawn(move || {
+        for k in legacy_keys(&[app]) {
+            post_key(&k, old);
+        }
+    });
+}
+
+/// RequestAllProofOfPurchaseKeys(): the game's key, then each owned DLC's that has one, then
+/// a last AppProofOfPurchaseKeyResponse_t for app 0 (k_uAppIdInvalid), as the SDK says.
+extern "C" fn a_request_all_keys(_t: This) {
+    let apps: Vec<u32> = {
+        let g = lock();
+        let dlc = g.session.iter().flat_map(|s| s.dlc.iter().map(|d| d.0));
+        std::iter::once(g.app_id()).chain(dlc).collect()
+    };
+    std::thread::spawn(move || {
+        for k in legacy_keys(&apps) {
+            if k.app_id == apps[0] || (k.eresult == state::RESULT_OK && !k.key.0.is_empty()) {
+                post_key(&k, false);
+            }
+        }
+        post_key(
+            &LegacyKey {
+                app_id: 0,
+                eresult: state::RESULT_OK,
+                key: Secret::default(),
+            },
+            false,
+        );
+    });
+}
+
+/// Steam's legacy keys of `apps`, one per app in that order (NoConnection for any the
+/// answer leaves out).
+fn legacy_keys(apps: &[u32]) -> Vec<LegacyKey> {
+    let keys = match crate::ipc::request(Request::LegacyKeys {
+        apps: apps.to_vec(),
+    }) {
+        Some(Reply::LegacyKeys { keys }) => keys,
+        _ => Vec::new(),
+    };
+    apps.iter()
+        .map(|&app_id| {
+            keys.iter()
+                .find(|k| k.app_id == app_id)
+                .cloned()
+                .unwrap_or(LegacyKey {
+                    app_id,
+                    eresult: state::RESULT_NO_CONNECTION,
+                    key: Secret::default(),
+                })
+        })
+        .collect()
+}
+
+fn post_key(k: &LegacyKey, old: bool) {
+    // Never the key itself: it activates the game with its publisher.
+    crate::log!(
+        "proof of purchase key of app {}: result {}, {} chars",
+        k.app_id,
+        k.eresult,
+        k.key.0.len()
+    );
+    let (callback, data) = key_response(k, old);
+    lock().post(callback, data);
+}
+
+/// AppProofOfPurchaseKeyResponse_t: EResult, app id, key length (without the NUL), then
+/// the key in 240 bytes (k_cubAppProofOfPurchaseKeyMax), NUL-terminated. Before SDK 1.37
+/// (`old`): callback 1013, EResult, app id and a 64-byte key. Only 4-byte fields, so the
+/// layout is the same with Windows' and Linux' packing.
+pub(crate) fn key_response(k: &LegacyKey, old: bool) -> (i32, Vec<u8>) {
+    let (callback, at, room) = if old {
+        (cb::APP_PROOF_OF_PURCHASE_KEY_RESPONSE_OLD, 8, 64)
+    } else {
+        (cb::APP_PROOF_OF_PURCHASE_KEY_RESPONSE, 12, 240)
+    };
+    let key = if k.eresult == state::RESULT_OK {
+        k.key.0.as_bytes()
+    } else {
+        &[]
+    };
+    let n = key.len().min(room - 1);
+    let mut b = Bytes::new(at + room);
+    b.i32(0, k.eresult).u32(4, k.app_id);
+    if !old {
+        b.u32(8, n as u32);
+    }
+    b.0[at..at + n].copy_from_slice(&key[..n]);
+    (callback, b.0)
+}
+
 extern "C" fn a_build_id(_t: This) -> i32 {
     with_session(|s| s.build_id as i32).unwrap_or(0)
 }
@@ -1650,5 +1750,53 @@ mod tests {
         assert_eq!(a.len(), 152);
         assert_eq!(&a[9..16], b"ACH_WIN");
         assert_eq!(stats_stored(480, 1).len(), 16);
+    }
+
+    #[test]
+    fn proof_of_purchase_key_layouts() {
+        let u32_at = |b: &[u8], at: usize| u32::from_le_bytes(b[at..at + 4].try_into().unwrap());
+        let k = LegacyKey {
+            app_id: 3035570,
+            eresult: 1,
+            key: Secret("ABCD-EFGH-IJKL-MNOP".into()),
+        };
+        // SDK 1.37+: EResult, app, length, char[240] (k_cubAppProofOfPurchaseKeyMax).
+        let (id, b) = key_response(&k, false);
+        assert_eq!((id, b.len()), (1021, 252));
+        assert_eq!(
+            (u32_at(&b, 0), u32_at(&b, 4), u32_at(&b, 8)),
+            (1, 3035570, 19)
+        );
+        assert_eq!(&b[12..31], b"ABCD-EFGH-IJKL-MNOP");
+        assert!(
+            b[31..].iter().all(|&c| c == 0),
+            "NUL-terminated, zero-filled"
+        );
+        // All 4-byte fields: the same with Linux' 4-byte packing.
+        assert_eq!(crate::pack::small(id, b.clone()), b);
+        // SDK 1.18-1.36: callback 1013, EResult, app, char[64].
+        let (id, b) = key_response(&k, true);
+        assert_eq!((id, b.len()), (1013, 72));
+        assert_eq!((u32_at(&b, 0), u32_at(&b, 4)), (1, 3035570));
+        assert_eq!(&b[8..27], b"ABCD-EFGH-IJKL-MNOP");
+        assert_eq!(b[27], 0);
+        // A key too long for the field keeps its NUL.
+        let long = LegacyKey {
+            key: Secret("K".repeat(300)),
+            ..k.clone()
+        };
+        let (_, b) = key_response(&long, false);
+        assert_eq!((u32_at(&b, 8), b[250], b[251]), (239, b'K', 0));
+        let (_, b) = key_response(&long, true);
+        assert_eq!((b[70], b[71]), (b'K', 0));
+        // No key: Steam's EResult, length 0, nothing in the key (the list's last one: app 0).
+        let none = LegacyKey {
+            app_id: 0,
+            eresult: 2,
+            key: Secret("ignored".into()),
+        };
+        let (_, b) = key_response(&none, false);
+        assert_eq!((u32_at(&b, 0), u32_at(&b, 4), u32_at(&b, 8)), (2, 0, 0));
+        assert!(b[12..].iter().all(|&c| c == 0));
     }
 }

@@ -23,6 +23,10 @@ pub mod cb {
     pub const REMOTE_STORAGE_FILE_SHARE_RESULT: i32 = 1307;
     pub const REMOTE_STORAGE_FILE_WRITE_ASYNC_COMPLETE: i32 = 1331;
     pub const REMOTE_STORAGE_FILE_READ_ASYNC_COMPLETE: i32 = 1332;
+    /// AppProofOfPurchaseKeyResponse_t (k_iSteamAppsCallbacks + 21, SDK 1.37 on), and
+    /// its older form (+ 13, ISteamApps 005-007: no length, a 64-byte key).
+    pub const APP_PROOF_OF_PURCHASE_KEY_RESPONSE: i32 = 1021;
+    pub const APP_PROOF_OF_PURCHASE_KEY_RESPONSE_OLD: i32 = 1013;
 }
 
 /// The game server's HSteamUser (the player is 1).

@@ -56,6 +56,23 @@ async fn offline_game_keeps_stats_and_play_time() {
         matches!(stored, Reply::Stored { eresult: 1, crc: 7 }),
         "{stored:?}"
     );
+    // Legacy CD keys: the one Steam gave last time; none for another game.
+    offline::remember_legacy_key(me, 480, "SPACEWAR-KEY");
+    let Reply::LegacyKeys { keys } = ask(Request::LegacyKeys {
+        apps: vec![480, 481, 570],
+    })
+    .await
+    else {
+        panic!("no keys")
+    };
+    let got: Vec<(u32, i32, &str)> = keys
+        .iter()
+        .map(|k| (k.app_id, k.eresult, k.key.0.as_str()))
+        .collect();
+    assert_eq!(
+        got,
+        [(480, 1, "SPACEWAR-KEY"), (481, 15, ""), (570, 15, "")]
+    );
     // Needs Steam: fails, as in Steam's offline mode.
     assert!(matches!(
         ask(Request::LobbyList {

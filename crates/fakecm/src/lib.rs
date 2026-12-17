@@ -71,6 +71,18 @@ impl Reply {
         Self::new(emsg, job_header(req, eresult), &())
     }
 
+    /// A reply in Steam's older, non-protobuf format, routed to the job that sent `req`.
+    pub fn plain_to_job(emsg: u32, req: &Packet, body: &[u8]) -> Self {
+        let source = req.header.jobid_source.unwrap_or(proto::NO_JOB);
+        Self(Packet::encode_plain_jobs(
+            emsg,
+            (source, proto::NO_JOB),
+            req.header.steamid(),
+            req.header.client_sessionid(),
+            body,
+        ))
+    }
+
     /// Bytes sent as-is (for malformed-frame tests).
     pub fn raw(bytes: Vec<u8>) -> Self {
         Self(bytes)
@@ -262,19 +274,20 @@ async fn serve(tcp: tokio::net::TcpStream, shared: Arc<Shared>) {
     }
 }
 
-/// Protobuf messages only; the client's few legacy messages are recorded
-/// with their raw body so tests can still see them.
+/// Protobuf messages, and the client's few legacy ones with their job ids and
+/// body (anything else legacy-looking is recorded with what follows 36 bytes).
 fn decode(data: &[u8]) -> Option<Packet> {
     match Packet::decode(data) {
         Ok(Some(p)) => Some(p),
-        Ok(None) => {
+        Ok(None) => Packet::decode_plain(data).or_else(|| {
             let raw = u32::from_le_bytes(data.get(0..4)?.try_into().ok()?);
             Some(Packet {
                 emsg: raw & !PROTO_MASK,
                 header: CMsgProtoBufHeader::default(),
                 body: data.get(36..)?.to_vec(),
+                plain: true,
             })
-        }
+        }),
         Err(_) => None,
     }
 }

@@ -1,5 +1,16 @@
 # Changelog
 
+## Unreleased
+
+- Steam copies of games that need a key from their publisher's launcher get it:
+  steamclient answers `ISteamApps::RequestAppProofOfPurchaseKey` and
+  `RequestAllProofOfPurchaseKeys` with the legacy CD key Steam keeps for the
+  game and its DLC (what Steam's client shows as the game's "CD key"), asked
+  from Steam with `ClientGetLegacyGameKey`. Ubisoft Connect checks it before a
+  Ubisoft game starts ("We couldn't verify your access to this game"). A game
+  only gets its own keys and its DLC's; keys are kept (0600) for starts without
+  Steam and never logged.
+
 ## 0.1.9 — 2026-12-15
 
 - DLC bought after a game was installed comes with its next update, as with

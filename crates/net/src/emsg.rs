@@ -16,6 +16,9 @@ pub const CLIENT_ACCOUNT_INFO: u32 = 768;
 pub const CLIENT_LICENSE_LIST: u32 = 780;
 pub const CLIENT_REQUEST_FRIEND_DATA: u32 = 815;
 pub const CLIENT_ACKNOWLEDGE_CLAN_INVITE: u32 = 745;
+/// An app's legacy CD key (non-protobuf both ways; answered with 785).
+pub const CLIENT_GET_LEGACY_GAME_KEY: u32 = 730;
+pub const CLIENT_GET_LEGACY_GAME_KEY_RESPONSE: u32 = 785;
 pub const CLIENT_LOGON: u32 = 5514;
 pub const CLIENT_WALLET_INFO_UPDATE: u32 = 5528;
 pub const CLIENT_GET_DEPOT_DECRYPTION_KEY: u32 = 5438;

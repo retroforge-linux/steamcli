@@ -194,18 +194,35 @@ impl Connection {
 
     /// Send a message in Steam's older, non-protobuf format.
     pub fn send_plain(&self, emsg: u32, body: &[u8]) -> Result<()> {
+        self.send_plain_from(emsg, NO_JOB, body)
+    }
+
+    fn send_plain_from(&self, emsg: u32, source_job: u64, body: &[u8]) -> Result<()> {
         self.check_open()?;
         tracing::debug!("-> {}", emsg::name(emsg));
         let session = self.inner.session_id.load(Ordering::Relaxed);
         self.inner
             .out
-            .send(Outgoing::Frame(Packet::encode_plain(
+            .send(Outgoing::Frame(Packet::encode_plain_jobs(
                 emsg,
+                (NO_JOB, source_job),
                 self.steam_id(),
                 session,
                 body,
             )))
             .map_err(|_| Error::Disconnected)
+    }
+
+    /// Send a message in Steam's older format and wait for the reply to its job, which
+    /// comes in that format too (a [`Packet`] with `plain` set).
+    pub async fn request_plain(&self, emsg: u32, body: &[u8]) -> Result<Packet> {
+        let (id, mut rx, _guard) = self.start_job();
+        self.send_plain_from(emsg, id, body)?;
+        match tokio::time::timeout(DEFAULT_TIMEOUT, rx.recv()).await {
+            Ok(Some(p)) => Ok(p),
+            Ok(None) => Err(Error::Disconnected),
+            Err(_) => Err(Error::Timeout),
+        }
     }
 
     /// Send with a custom header (fields left at defaults are filled in).
@@ -413,6 +430,11 @@ impl Inner {
             let _ = tx.send(p);
             return;
         }
+        // Older-format messages only matter as replies (`request_plain`).
+        if p.plain {
+            tracing::trace!("skipping non-protobuf message {}", emsg::name(p.emsg));
+            return;
+        }
         let _ = events.send(p);
     }
 }
@@ -439,7 +461,7 @@ fn decode_ws_frame(data: &[u8]) -> Result<Vec<Packet>> {
     match Packet::decode(data)? {
         Some(p) if p.emsg == emsg::MULTI => p.unpack_multi(),
         Some(p) => Ok(vec![p]),
-        None => Ok(Vec::new()),
+        None => Ok(Packet::decode_plain(data).into_iter().collect()),
     }
 }
 

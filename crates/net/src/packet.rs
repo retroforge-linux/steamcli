@@ -6,13 +6,29 @@
 //! [..]    CMsgProtoBufHeader
 //! [..]    body (a protobuf message, type depends on emsg)
 //! ```
+//!
+//! A few client messages still use Steam's older format, a fixed 36-byte header
+//! (SteamKit2's `ExtendedClientMsgHdr`) and a body of plain fields:
+//!
+//! ```text
+//! u32 LE  emsg (high bit clear)
+//! u8      header size (36)
+//! u16 LE  header version (2)
+//! u64 LE  target job, u64 LE source job
+//! u8      canary (239)
+//! u64 LE  SteamID, i32 LE session id
+//! [..]    body
+//! ```
 
 use crate::{Error, Result, emsg};
 use prost::Message;
-use proto::CMsgProtoBufHeader;
+use proto::{CMsgProtoBufHeader, NO_JOB};
 use std::io::Read;
 
 const PROTO_MASK: u32 = 0x8000_0000;
+/// Size and canary of the older format's header.
+const PLAIN_HEADER: usize = 36;
+const PLAIN_CANARY: u8 = 239;
 /// Upper bound for a single decompressed `CMsgMulti` payload (64 MiB).
 pub(crate) const MAX_MULTI_UNZIPPED: usize = 64 * 1024 * 1024;
 /// Upper bound for eager `Vec::with_capacity` preallocation from untrusted headers.
@@ -23,11 +39,14 @@ pub struct Packet {
     pub emsg: u32,
     pub header: CMsgProtoBufHeader,
     pub body: Vec<u8>,
+    /// In Steam's older, non-protobuf format ([`Packet::decode_plain`]): `header`
+    /// only carries its job ids, SteamID and session, and `body` is plain fields.
+    pub plain: bool,
 }
 
 impl Packet {
     /// Decode one message. Returns `Ok(None)` for legacy non-protobuf
-    /// messages, which the WebSocket transport doesn't use for anything we need.
+    /// messages (see [`Packet::decode_plain`]).
     pub fn decode(data: &[u8]) -> Result<Option<Packet>> {
         if data.len() < 8 {
             return Err(Error::Truncated);
@@ -46,7 +65,34 @@ impl Packet {
             emsg: raw & !PROTO_MASK,
             header: CMsgProtoBufHeader::decode(&data[8..body_start])?,
             body: data[body_start..].to_vec(),
+            plain: false,
         }))
+    }
+
+    /// Decode a message in Steam's older format: its job ids, SteamID and session go
+    /// into `header`. `None` for a protobuf message or a header that isn't the 36-byte one.
+    pub fn decode_plain(data: &[u8]) -> Option<Packet> {
+        let u64_at = |at: usize| u64::from_le_bytes(data[at..at + 8].try_into().unwrap());
+        let raw = u32::from_le_bytes(data.get(0..4)?.try_into().ok()?);
+        if raw & PROTO_MASK != 0
+            || data.len() < PLAIN_HEADER
+            || data[4] as usize != PLAIN_HEADER
+            || data[23] != PLAIN_CANARY
+        {
+            return None;
+        }
+        Some(Packet {
+            emsg: raw,
+            header: CMsgProtoBufHeader {
+                jobid_target: Some(u64_at(7)),
+                jobid_source: Some(u64_at(15)),
+                steamid: Some(u64_at(24)),
+                client_sessionid: Some(i32::from_le_bytes(data[32..36].try_into().unwrap())),
+                ..Default::default()
+            },
+            body: data[PLAIN_HEADER..].to_vec(),
+            plain: true,
+        })
     }
 
     pub fn encode(emsg: u32, header: &CMsgProtoBufHeader, body: &impl Message) -> Vec<u8> {
@@ -62,13 +108,24 @@ impl Packet {
     /// A message in Steam's older, non-protobuf format (a few client
     /// messages still are): the 36-byte extended header, then `body`.
     pub fn encode_plain(emsg: u32, steam_id: u64, session_id: i32, body: &[u8]) -> Vec<u8> {
-        let mut out = Vec::with_capacity(36 + body.len());
+        Self::encode_plain_jobs(emsg, (NO_JOB, NO_JOB), steam_id, session_id, body)
+    }
+
+    /// [`encode_plain`](Self::encode_plain) with job ids: `jobs` is (target, source).
+    pub fn encode_plain_jobs(
+        emsg: u32,
+        jobs: (u64, u64),
+        steam_id: u64,
+        session_id: i32,
+        body: &[u8],
+    ) -> Vec<u8> {
+        let mut out = Vec::with_capacity(PLAIN_HEADER + body.len());
         out.extend_from_slice(&emsg.to_le_bytes());
-        out.push(36); // header size
+        out.push(PLAIN_HEADER as u8); // header size
         out.extend_from_slice(&2u16.to_le_bytes()); // header version
-        out.extend_from_slice(&u64::MAX.to_le_bytes()); // target job: none
-        out.extend_from_slice(&u64::MAX.to_le_bytes()); // source job: none
-        out.push(239); // header canary
+        out.extend_from_slice(&jobs.0.to_le_bytes());
+        out.extend_from_slice(&jobs.1.to_le_bytes());
+        out.push(PLAIN_CANARY);
         out.extend_from_slice(&steam_id.to_le_bytes());
         out.extend_from_slice(&session_id.to_le_bytes());
         out.extend_from_slice(body);
@@ -129,14 +186,15 @@ impl Packet {
             let len = u32::from_le_bytes(rest[0..4].try_into().unwrap()) as usize;
             let end = 4usize.checked_add(len).ok_or(Error::Truncated)?;
             let chunk = rest.get(4..end).ok_or(Error::Truncated)?;
-            if let Some(p) = Packet::decode(chunk)? {
-                if p.emsg == emsg::MULTI {
+            match Packet::decode(chunk)? {
+                Some(p) if p.emsg == emsg::MULTI => {
                     return Err(Error::Io(std::io::Error::new(
                         std::io::ErrorKind::InvalidData,
                         "nested CMsgMulti is not allowed",
                     )));
                 }
-                packets.push(p);
+                Some(p) => packets.push(p),
+                None => packets.extend(Packet::decode_plain(chunk)),
             }
             rest = &rest[end..];
         }
@@ -159,6 +217,57 @@ mod tests {
         assert_eq!(&out[36..], &[1, 2, 3]);
         // Not mistaken for a protobuf message when read back.
         assert!(Packet::decode(&out).unwrap().is_none());
+    }
+
+    #[test]
+    fn plain_messages_read_back() {
+        let out = Packet::encode_plain_jobs(785, (7, 9), 76561197960287930, 77, &[4, 5]);
+        let p = Packet::decode_plain(&out).unwrap();
+        assert!(p.plain);
+        assert_eq!((p.emsg, p.body.as_slice()), (785, &[4u8, 5][..]));
+        assert_eq!(
+            (p.header.jobid_target, p.header.jobid_source),
+            (Some(7), Some(9))
+        );
+        assert_eq!(p.header.steamid, Some(76561197960287930));
+        assert_eq!(p.header.client_sessionid, Some(77));
+        // No jobs: both are "none".
+        let none = Packet::decode_plain(&Packet::encode_plain(730, 1, 2, &[])).unwrap();
+        assert_eq!(none.header.jobid_target, Some(NO_JOB));
+        // Protobuf messages, short ones and other headers aren't read as plain.
+        let proto = Packet::encode(
+            emsg::CLIENT_HEARTBEAT,
+            &CMsgProtoBufHeader::default(),
+            &proto::CMsgClientHeartBeat::default(),
+        );
+        assert!(Packet::decode_plain(&proto).is_none());
+        assert!(Packet::decode_plain(&out[..35]).is_none());
+        let mut bad = out.clone();
+        bad[23] = 0;
+        assert!(Packet::decode_plain(&bad).is_none(), "canary");
+        let mut bad = out;
+        bad[4] = 20;
+        assert!(Packet::decode_plain(&bad).is_none(), "header size");
+    }
+
+    #[test]
+    fn multi_keeps_plain_messages() {
+        let plain = Packet::encode_plain_jobs(785, (3, NO_JOB), 1, 2, &[1]);
+        let mut framed = (plain.len() as u32).to_le_bytes().to_vec();
+        framed.extend(&plain);
+        let multi = proto::CMsgMulti {
+            size_unzipped: Some(0),
+            message_body: Some(framed),
+        };
+        let bytes = Packet::encode(emsg::MULTI, &CMsgProtoBufHeader::default(), &multi);
+        let packets = Packet::decode(&bytes)
+            .unwrap()
+            .unwrap()
+            .unpack_multi()
+            .unwrap();
+        assert_eq!(packets.len(), 1);
+        assert!(packets[0].plain);
+        assert_eq!(packets[0].header.jobid_target, Some(3));
     }
 
     use super::*;

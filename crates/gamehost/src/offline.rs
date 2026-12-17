@@ -7,9 +7,13 @@
 //!   with changes made offline that still need sending.
 //! - `tickets/<app>.bin`: the app's ownership ticket as Steam last gave it, which
 //!   a game wrapped in Steam's DRM (SteamStub) checks at every start.
+//! - `legacy_keys/<app>`: the app's legacy CD key as Steam last gave it, which a
+//!   publisher's launcher (Ubisoft Connect) asks for at every start.
 //!
-//! Nothing here is a credential: an ownership ticket only says, signed by
-//! Steam, that this account owns the app, until it expires.
+//! Nothing here is a login: an ownership ticket only says, signed by Steam, that
+//! this account owns the app, until it expires. A legacy key is a secret, though (it
+//! activates the game with its publisher): like every file here it is only readable
+//! by its owner (0600), and it never goes into a log.
 
 use crate::protocol::Stats;
 use crate::{AppId, SteamId};
@@ -194,6 +198,25 @@ fn ticket_expiry(t: &[u8]) -> Option<u32> {
         .map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]))
 }
 
+fn legacy_key_path(steam_id: SteamId, app_id: AppId) -> PathBuf {
+    dir(steam_id).join("legacy_keys").join(app_id.to_string())
+}
+
+/// Keep the legacy CD key Steam gave, for starts without Steam.
+pub fn remember_legacy_key(steam_id: SteamId, app_id: AppId, key: &str) {
+    let path = legacy_key_path(steam_id, app_id);
+    if let Err(e) = write_private(&path, key.as_bytes()) {
+        tracing::warn!("couldn't save {}: {e}", path.display());
+    }
+}
+
+/// The legacy CD key kept for the app (a key doesn't change, so it never expires).
+pub fn legacy_key(steam_id: SteamId, app_id: AppId) -> Option<String> {
+    std::fs::read_to_string(legacy_key_path(steam_id, app_id))
+        .ok()
+        .filter(|k| !k.is_empty())
+}
+
 fn stats_path(steam_id: SteamId, app_id: AppId) -> PathBuf {
     dir(steam_id).join("stats").join(format!("{app_id}.json"))
 }
@@ -301,6 +324,23 @@ mod tests {
         assert_eq!(ticket(me, 10), Some(fresh));
         remember_ticket(me, 11, &make(now() - 1));
         assert_eq!(ticket(me, 11), None);
+        let _ = std::fs::remove_dir_all(dir(me));
+    }
+
+    #[test]
+    fn legacy_keys_kept_private() {
+        use std::os::unix::fs::PermissionsExt;
+        set_root(&std::env::temp_dir().join(format!("steamcli-keys-{}", std::process::id())));
+        let me = 76561197960287932;
+        assert_eq!(legacy_key(me, 10), None);
+        remember_legacy_key(me, 10, "AAAA-BBBB-CCCC-DDDD");
+        assert_eq!(legacy_key(me, 10).as_deref(), Some("AAAA-BBBB-CCCC-DDDD"));
+        let mode = std::fs::metadata(legacy_key_path(me, 10))
+            .unwrap()
+            .permissions()
+            .mode();
+        assert_eq!(mode & 0o777, 0o600);
+        assert_eq!(legacy_key(me, 11), None);
         let _ = std::fs::remove_dir_all(dir(me));
     }
 

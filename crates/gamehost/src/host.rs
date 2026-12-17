@@ -893,6 +893,13 @@ impl Host {
                     let _ = reply.send(r);
                 });
             }
+            Request::LegacyKeys { apps } => {
+                let allowed = self.key_apps(app_id);
+                tokio::spawn(async move {
+                    let keys = crate::legacy_keys::answer(&conn, me, &allowed, &apps).await;
+                    let _ = reply.send(Reply::LegacyKeys { keys });
+                });
+            }
             Request::NetworkingCert { public_key } => {
                 tokio::spawn(async move {
                     let _ = reply.send(steam::networking_cert(&conn, app_id, &public_key).await);
@@ -958,10 +965,21 @@ impl Host {
                     message: format!("no ownership ticket of app {asked} kept for offline"),
                 },
             },
+            // Like Steam offline: the keys it last gave.
+            Request::LegacyKeys { apps } => Reply::LegacyKeys {
+                keys: crate::legacy_keys::kept(me, &self.key_apps(app_id), &apps),
+            },
             _ => Reply::Err {
                 message: "not connected to Steam".into(),
             },
         }
+    }
+
+    /// The apps whose legacy CD keys a game may read: its own and its DLC's, as with Steam.
+    fn key_apps(&self, app_id: AppId) -> Vec<AppId> {
+        std::iter::once(app_id)
+            .chain(self.dlc.iter().map(|d| d.0))
+            .collect()
     }
 
     fn my_name(&self) -> String {

@@ -347,6 +347,17 @@ pub fn get_for_server(version: &str) -> *mut c_void {
 static OBJECTS: LazyLock<Mutex<HashMap<String, usize>>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
 
+/// The version an interface object was made for, and its number
+/// ("STEAMAPPS_INTERFACE_VERSION008" -> 8): a method shared by several versions
+/// whose callback changed between them asks its `this`.
+pub fn version_of(this: *const c_void) -> Option<(String, u32)> {
+    let objects = OBJECTS.lock().unwrap_or_else(|e| e.into_inner());
+    let (v, _) = objects.iter().find(|(_, p)| **p == this as usize)?;
+    let v = v.strip_prefix("server:").unwrap_or(v).to_string();
+    let n = split_version(&v).1;
+    Some((v, n))
+}
+
 /// Slots of an interface steamcli doesn't know (get): more than any Steam interface has (99).
 #[cfg(not(all(target_arch = "x86", windows)))]
 const PLACEHOLDER_SLOTS: usize = 128;
@@ -525,6 +536,24 @@ extern "C" fn sret<const N: usize>(_this: *mut c_void, ret: *mut u8) -> *mut u8 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn objects_know_their_version() {
+        let old = get("STEAMAPPS_INTERFACE_VERSION006");
+        let new = get("STEAMAPPS_INTERFACE_VERSION008");
+        assert_eq!(
+            version_of(old),
+            Some(("STEAMAPPS_INTERFACE_VERSION006".into(), 6))
+        );
+        assert_eq!(version_of(new).unwrap().1, 8);
+        assert_eq!(
+            version_of(get_for_server("STEAMAPPS_INTERFACE_VERSION008"))
+                .unwrap()
+                .1,
+            8
+        );
+        assert_eq!(version_of(std::ptr::null()), None);
+    }
 
     #[test]
     fn itanium_overload_order() {
