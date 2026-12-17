@@ -10,6 +10,13 @@
   Ubisoft game starts ("We couldn't verify your access to this game"). A game
   only gets its own keys and its DLC's; keys are kept (0600) for starts without
   Steam and never logged.
+- `ISteamApps::GetInstalledDepots` lists the depots installed for the game and
+  its DLC, from the install record (`appmanifest_<appid>.acf`); before, it said
+  none were (Assassin's Creed Mirage stayed on its splash screen). The answers
+  every Steam client gives an ordinary account (no low-violence, cybercafe,
+  free-weekend, family-shared or timed-trial copy, no DLC downloading, no
+  steam:// command line) are now given on purpose, so they no longer show up as
+  unanswered calls.
 
 ## 0.1.9 — 2026-12-15
 

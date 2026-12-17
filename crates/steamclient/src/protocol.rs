@@ -742,6 +742,10 @@ pub struct Session {
     /// is false, stats come from the local cache and are sent later.
     #[serde(default)]
     pub offline: bool,
+    /// The game's installed depots, in its install record's order: (depot, the DLC
+    /// it belongs to or 0 for the game's own), for `ISteamApps::GetInstalledDepots`.
+    #[serde(default)]
+    pub depots: Vec<(u32, u32)>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]

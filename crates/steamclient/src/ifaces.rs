@@ -93,6 +93,20 @@ pub fn imp(kind: &str, name: &str) -> Option<Fp> {
         ("ISteamApps", "SetDlcContext") => f!(yes),
         ("ISteamApps", "RequestAppProofOfPurchaseKey") => f!(a_request_key),
         ("ISteamApps", "RequestAllProofOfPurchaseKeys") => f!(a_request_all_keys),
+        ("ISteamApps", "GetInstalledDepots") => f!(a_installed_depots),
+        // What a Steam client answers for an account like the one signed in: no low-violence
+        // or cybercafe copy, no free weekend, family-shared or timed-trial license (GetAppOwner
+        // is the player), no DLC downloading while the game runs.
+        (
+            "ISteamApps",
+            "BIsLowViolence"
+            | "BIsCybercafe"
+            | "BIsSubscribedFromFreeWeekend"
+            | "BIsSubscribedFromFamilySharing"
+            | "BIsTimedTrial",
+        ) => f!(no),
+        ("ISteamApps", "GetDlcDownloadProgress") => f!(a_dlc_progress),
+        ("ISteamApps", "GetLaunchCommandLine") => f!(a_launch_command_line),
 
         // ISteamFriends
         ("ISteamFriends", "GetPersonaName") => f!(fr_persona_name),
@@ -225,6 +239,9 @@ extern "C" fn one() -> i32 {
 }
 extern "C" fn yes() -> bool {
     true
+}
+extern "C" fn no() -> bool {
+    false
 }
 extern "C" fn minus_one() -> i32 {
     -1
@@ -699,6 +716,66 @@ extern "C" fn a_install_dir(_t: This, app: u32, buf: *mut c_char, len: u32) -> u
 }
 extern "C" fn a_installed(_t: This, app: u32) -> bool {
     lock().app_id() == app
+}
+
+/// GetInstalledDepots(app, depots, max): the depots installed for the game (its own and its
+/// DLC's) or for one of its DLC, in the install record's order ("mount order"); any other app
+/// has none. Returns how many it wrote, at most `max` ("the number of depots returned", as
+/// Steamworks documents it). ISteamApps 005 (SDK 1.23-1.25) takes no app: (depots, max).
+extern "C" fn a_installed_depots(t: This, a: usize, b: usize, c: u32) -> u32 {
+    let (app, out, max) = if crate::vt::version_of(t).is_some_and(|(_, n)| n == 5) {
+        (lock().app_id(), a as *mut u32, b as u32)
+    } else {
+        (a as u32, b as *mut u32, c)
+    };
+    let list = with_session(|s| depots_of(s, app)).unwrap_or_default();
+    let n = fill_u32s(&list, out, max);
+    static SAID: std::sync::Mutex<Vec<u32>> = std::sync::Mutex::new(Vec::new());
+    let mut said = SAID.lock().unwrap_or_else(|e| e.into_inner());
+    if !said.contains(&app) {
+        said.push(app);
+        crate::log!(
+            "installed depots of app {app}: {} ({n} given, room for {max})",
+            list.len()
+        );
+    }
+    n
+}
+
+/// The depots `app` has installed, as GetInstalledDepots lists them: every depot for the
+/// game, a DLC's own for that DLC, none for any other app.
+pub(crate) fn depots_of(s: &Session, app: u32) -> Vec<u32> {
+    let is_dlc = s.dlc.iter().any(|d| d.0 == app);
+    s.depots
+        .iter()
+        .filter(|(_, dlc)| app == s.app_id || (is_dlc && *dlc == app))
+        .map(|(depot, _)| *depot)
+        .collect()
+}
+
+/// Copy up to `max` of `list` into `out`: how many were copied.
+pub(crate) fn fill_u32s(list: &[u32], out: *mut u32, max: u32) -> u32 {
+    if out.is_null() {
+        return 0;
+    }
+    let n = list.len().min(max as usize);
+    // Byte-wise, like `put`: no alignment assumed of the game's array.
+    unsafe { std::ptr::copy_nonoverlapping(list.as_ptr().cast::<u8>(), out.cast::<u8>(), n * 4) };
+    n as u32
+}
+
+/// GetDlcDownloadProgress(app, downloaded, total): nothing downloads while the game runs.
+extern "C" fn a_dlc_progress(_t: This, _app: u32, done: *mut u64, total: *mut u64) -> bool {
+    put(done, 0);
+    put(total, 0);
+    false
+}
+
+/// GetLaunchCommandLine(buf, size): the game wasn't started from a steam://run URL, so the
+/// command line is empty (bytes copied: none).
+extern "C" fn a_launch_command_line(_t: This, buf: *mut c_char, len: i32) -> i32 {
+    copy_out("", buf, len.max(0) as usize);
+    0
 }
 
 /// RequestAppProofOfPurchaseKey(app): the legacy CD key Steam keeps for the game or one of
@@ -1750,6 +1827,53 @@ mod tests {
         assert_eq!(a.len(), 152);
         assert_eq!(&a[9..16], b"ACH_WIN");
         assert_eq!(stats_stored(480, 1).len(), 16);
+    }
+
+    #[test]
+    fn installed_depots_of_the_game_and_its_dlc() {
+        let s = Session {
+            app_id: 3035570,
+            dlc: vec![(3035580, "Key".into()), (3035590, "Pack".into())],
+            depots: vec![(3035571, 0), (3035572, 0), (3035591, 3035590)],
+            ..Default::default()
+        };
+        // The game: every depot, its DLC's too, in the record's order.
+        assert_eq!(depots_of(&s, 3035570), [3035571, 3035572, 3035591]);
+        // A DLC: its own; one without depots: none.
+        assert_eq!(depots_of(&s, 3035590), [3035591]);
+        assert!(depots_of(&s, 3035580).is_empty());
+        // Any other app, even one whose id a depot names: none.
+        assert!(depots_of(&s, 3035591).is_empty());
+        assert!(depots_of(&s, 480).is_empty());
+
+        let list = [3035571, 3035572, 3035591];
+        let mut out = [0u32; 4];
+        assert_eq!(fill_u32s(&list, out.as_mut_ptr(), 4), 3);
+        assert_eq!(out, [3035571, 3035572, 3035591, 0]);
+        // At most `max`, and the count given is the count written.
+        let mut out = [0u32; 2];
+        assert_eq!(fill_u32s(&list, out.as_mut_ptr(), 2), 2);
+        assert_eq!(out, [3035571, 3035572]);
+        assert_eq!(fill_u32s(&list, std::ptr::null_mut(), 8), 0);
+        assert_eq!(fill_u32s(&list, out.as_mut_ptr(), 0), 0);
+    }
+
+    #[test]
+    fn empty_launch_command_line() {
+        let mut buf = [b'x' as c_char; 8];
+        assert_eq!(
+            a_launch_command_line(std::ptr::null_mut(), buf.as_mut_ptr(), 8),
+            0
+        );
+        assert_eq!(buf[0], 0);
+        let (mut done, mut total) = (5u64, 5u64);
+        assert!(!a_dlc_progress(
+            std::ptr::null_mut(),
+            1,
+            &mut done,
+            &mut total
+        ));
+        assert_eq!((done, total), (0, 0));
     }
 
     #[test]

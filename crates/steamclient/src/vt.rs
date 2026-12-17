@@ -553,6 +553,12 @@ mod tests {
             8
         );
         assert_eq!(version_of(std::ptr::null()), None);
+        // ISteamApps 005 (SDK 1.23-1.25) borrows 007's slots: its first 18 are the same, so
+        // GetInstalledDepots (005: no app id) sits where its header has it.
+        let v5 = get("STEAMAPPS_INTERFACE_VERSION005");
+        assert_eq!(version_of(v5).unwrap().1, 5);
+        let (_, m) = layout("STEAMAPPS_INTERFACE_VERSION005").unwrap();
+        assert_eq!(m.iter().position(|n| *n == "GetInstalledDepots"), Some(17));
     }
 
     #[test]

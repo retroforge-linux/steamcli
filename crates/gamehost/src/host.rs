@@ -497,6 +497,7 @@ impl Host {
             beta,
             stats: None,
             offline: self.session.is_none(),
+            depots: installed_depots(&self.game, app_id),
         }
     }
 
@@ -1011,6 +1012,22 @@ fn is_game_server(req: &Request) -> bool {
     )
 }
 
+/// The app's installed depots as its install record (`appmanifest_<app>.acf`, `InstalledDepots`)
+/// lists them, the game's own and its DLC's: (depot, DLC app or 0).
+fn installed_depots(game: &Game, app_id: AppId) -> Vec<(u32, u32)> {
+    steamcli_core::install::Library::new(&game.steam_root)
+        .app_state(app_id)
+        .ok()
+        .flatten()
+        .map(|s| {
+            s.depots
+                .iter()
+                .map(|d| (d.depot, d.dlc_app.unwrap_or(0)))
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
 /// DLC left out of the install (Steam's `DisabledDLC`), which the game is told isn't installed.
 fn disabled_dlc(game: &Game) -> Vec<AppId> {
     steamcli_core::install::Library::new(&game.steam_root)
@@ -1371,6 +1388,47 @@ mod tests {
             ),
             Reply::Err { .. }
         ));
+    }
+
+    #[tokio::test]
+    async fn session_lists_the_installed_depots() {
+        use steamcli_core::install::{AppState, InstalledDepot, Library, acf};
+        let lib = tempfile::tempdir().unwrap();
+        let game = Game {
+            app_id: 480,
+            install_dir: lib.path().join("steamapps/common/Spacewar"),
+            steam_root: lib.path().into(),
+        };
+        let (h, _calls) = Host::new(game, 76561197960287934, "player", root(), root()).unwrap();
+        // Nothing installed: none.
+        assert!(h.session_for(480).depots.is_empty());
+        let depot = |depot, dlc_app| InstalledDepot {
+            depot,
+            manifest: 7,
+            size: 1,
+            dlc_app,
+        };
+        let state = AppState {
+            app_id: 480,
+            name: "Spacewar".into(),
+            install_dir: "Spacewar".into(),
+            build_id: 1,
+            size_on_disk: 3,
+            last_updated: 0,
+            depots: vec![depot(481, None), depot(482, None), depot(491, Some(490))],
+            branch: "public".into(),
+            language: "english".into(),
+            os: "windows".into(),
+            complete: true,
+            disabled_dlc: Vec::new(),
+        };
+        let library = Library::new(lib.path());
+        std::fs::create_dir_all(library.steamapps()).unwrap();
+        acf::write(&library.app_manifest(480), &state, 1).unwrap();
+        assert_eq!(
+            h.session_for(480).depots,
+            vec![(481, 0), (482, 0), (491, 490)]
+        );
     }
 
     #[tokio::test]
