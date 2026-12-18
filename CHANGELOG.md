@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.1.10 — 2026-12-17
 
 - Steam copies of games that need a key from their publisher's launcher get it:
   steamclient answers `ISteamApps::RequestAppProofOfPurchaseKey` and
