@@ -448,6 +448,7 @@ fn uninstall_removes_a_link_but_not_its_target() {
         complete: true,
         disabled_dlc: vec![],
         shared_depots: vec![],
+        install_scripts: Vec::new(),
     };
     install::acf::write(&library.app_manifest(7), &state, STEAM_ID).unwrap();
 
@@ -678,6 +679,18 @@ async fn other_apps_depots_go_where_steam_puts_them() {
         .collect();
     assert_eq!(depots, vec![(523, 5231)]);
     assert!(redist.complete);
+    // Its install script, which a launch without Steam's client runs as Steam's does.
+    assert_eq!(
+        redist.install_scripts,
+        vec![(
+            523,
+            r"_CommonRedist\vcredist\2022\installscript.vdf".to_string()
+        )]
+    );
+    assert!(
+        state.install_scripts.is_empty(),
+        "the game has none of its own"
+    );
     assert!(env.library.cached_manifest(523, 5231).is_some());
     // Request codes: a borrowed depot's with the app it comes from.
     let mut codes = env.code_requests();

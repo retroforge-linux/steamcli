@@ -123,7 +123,8 @@ impl FakeCdn {
             chunks,
             directory: false,
             executable: false,
-            install_script: false,
+            // As a depot build flags the file its `InstallScript` names.
+            install_script: name.rsplit('/').next() == Some("installscript.vdf"),
             link: None,
         }
     }

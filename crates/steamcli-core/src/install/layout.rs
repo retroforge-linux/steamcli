@@ -126,6 +126,27 @@ impl Library {
             .filter(|m| m.depot == depot && m.gid == gid)
     }
 
+    /// Steam's `InstallScripts` for these depots: each one's install script (the first file, by
+    /// name, its cached manifest flags as one), as a path under the app's folder with `\`
+    /// separators. A depot whose manifest isn't cached is left out.
+    pub fn install_scripts(&self, depots: &[acf::InstalledDepot]) -> Vec<(u32, String)> {
+        let mut scripts: Vec<(u32, String)> = depots
+            .iter()
+            .filter_map(|d| {
+                let manifest = self.cached_manifest(d.depot, d.manifest)?;
+                let name = manifest
+                    .files
+                    .iter()
+                    .filter(|f| f.install_script && !f.directory)
+                    .map(|f| f.name.as_str())
+                    .min()?;
+                Some((d.depot, name.replace('/', "\\")))
+            })
+            .collect();
+        scripts.sort_unstable();
+        scripts
+    }
+
     /// Keep a manifest (atomically: a temp file renamed into place).
     pub fn cache_manifest(&self, manifest: &depot::Manifest) -> Result<()> {
         let dir = self.depotcache();
@@ -250,5 +271,60 @@ mod tests {
         assert!(lib.cached_manifest(5, 7).is_none(), "not the version named");
         lib.forget_manifest(5, 6);
         assert!(lib.cached_manifest(5, 6).is_none());
+    }
+
+    #[test]
+    fn install_scripts_come_from_the_cached_manifests() {
+        let dir = tempfile::tempdir().unwrap();
+        let lib = Library::new(dir.path());
+        let file = |name: &str, directory: bool, install_script: bool| depot::manifest::FileEntry {
+            name: name.into(),
+            size: 0,
+            sha: Vec::new(),
+            chunks: Vec::new(),
+            directory,
+            executable: false,
+            install_script,
+            link: None,
+        };
+        lib.cache_manifest(&depot::Manifest {
+            depot: 228988,
+            gid: 1,
+            files: vec![
+                file("_CommonRedist/DirectX/Jun2010/DXSETUP.exe", false, false),
+                file(
+                    "_CommonRedist/DirectX/Jun2010/installscript.vdf",
+                    false,
+                    true,
+                ),
+                file("_CommonRedist/DirectX", true, true),
+            ],
+            ..Default::default()
+        })
+        .unwrap();
+        lib.cache_manifest(&depot::Manifest {
+            depot: 441,
+            gid: 2,
+            files: vec![file("game.exe", false, false)],
+            ..Default::default()
+        })
+        .unwrap();
+        let depot = |depot, manifest| acf::InstalledDepot {
+            depot,
+            manifest,
+            size: 0,
+            dlc_app: None,
+        };
+
+        let scripts = lib.install_scripts(&[depot(441, 2), depot(228988, 1), depot(442, 3)]);
+
+        // 441 has none; 442's manifest isn't cached.
+        assert_eq!(
+            scripts,
+            vec![(
+                228988,
+                r"_CommonRedist\DirectX\Jun2010\installscript.vdf".to_string()
+            )]
+        );
     }
 }

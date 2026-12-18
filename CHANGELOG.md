@@ -39,6 +39,13 @@
 - `steamcli apps survey` lists the apps you own that use other apps' depots or
   install scripts (named in app info, or flagged in an installed game's
   manifests). It changes nothing.
+- Install records list their depots' install scripts (`InstallScripts`, depot
+  to the script's path), as Steam's client writes them: the file each depot's
+  manifest flags as its install script. A shared install's record lists the
+  scripts in its folder (`Steamworks Shared/_CommonRedist/...`), so a launcher
+  without Steam's client can run the DirectX, VC++ or XNA installers of the
+  shared depots a game uses. Records of installed games get them at their next
+  update.
 
 ## 0.1.9 — 2026-12-15
 

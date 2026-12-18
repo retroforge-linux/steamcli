@@ -216,7 +216,7 @@ pub(super) async fn install(
             .as_ref()
             .map_or_else(|| plan.os.clone(), |e| e.os.clone());
         let record = |depots: Vec<InstalledDepot>, complete: bool| {
-            owner_record(owner, existing.as_ref(), depots, &os, complete)
+            owner_record(owner, existing.as_ref(), depots, &os, complete, library)
         };
         write(library, &record(before.clone(), false), session.steam_id)?;
         let manifests: Vec<depot::Manifest> = jobs.iter().map(|j| j.manifest.clone()).collect();
@@ -271,7 +271,9 @@ fn owner_record(
     depots: Vec<InstalledDepot>,
     os: &str,
     complete: bool,
+    library: &Library,
 ) -> AppState {
+    let install_scripts = library.install_scripts(&depots);
     let build_id = owner
         .branches
         .iter()
@@ -295,6 +297,7 @@ fn owner_record(
         complete,
         disabled_dlc: Vec::new(),
         shared_depots: Vec::new(),
+        install_scripts,
     }
 }
 

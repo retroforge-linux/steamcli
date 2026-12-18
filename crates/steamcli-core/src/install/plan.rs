@@ -227,6 +227,7 @@ mod tests {
             complete: true,
             disabled_dlc: vec![],
             shared_depots: vec![],
+            install_scripts: Vec::new(),
         }
     }
 

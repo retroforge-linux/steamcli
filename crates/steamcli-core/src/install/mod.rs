@@ -334,6 +334,7 @@ impl Job<'_> {
         } else {
             self.existing.map_or(0, |e| e.build_id)
         };
+        let install_scripts = self.library.install_scripts(&depots);
         AppState {
             app_id: self.app.app_id,
             name: self.app.name.clone(),
@@ -348,6 +349,7 @@ impl Job<'_> {
             complete,
             disabled_dlc: self.plan.disabled_dlc.clone(),
             shared_depots: self.shared.clone(),
+            install_scripts,
         }
     }
 

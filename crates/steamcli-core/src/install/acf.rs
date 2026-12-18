@@ -46,6 +46,10 @@ pub struct AppState {
     /// folder and listed in that app's own record (`depotfromapp` with `sharedinstall`): (depot,
     /// app), by depot.
     pub shared_depots: Vec<(u32, u32)>,
+    /// Steam's `InstallScripts`: the install script of each installed depot that has one (a file
+    /// its manifest flags as one, `installscript.vdf`), by depot, as a path under the app's folder
+    /// with `\` separators as Steam writes it. A launch without Steam's client runs them from here.
+    pub install_scripts: Vec<(u32, String)>,
 }
 
 /// Read an app manifest. `Ok(None)` when there is none; an error when
@@ -96,7 +100,18 @@ pub fn parse(text: &str) -> Option<AppState> {
         complete: flags & FULLY_INSTALLED != 0 && flags & UPDATE_STARTED == 0,
         disabled_dlc: user_str("DisabledDLC").map(app_list).unwrap_or_default(),
         shared_depots: parse_shared(s.obj("SharedDepots")),
+        install_scripts: parse_scripts(s.obj("InstallScripts")),
     })
+}
+
+fn parse_scripts(section: Option<&Obj>) -> Vec<(u32, String)> {
+    let mut scripts: Vec<(u32, String)> = section
+        .into_iter()
+        .flat_map(|o| o.iter())
+        .filter_map(|(depot, path)| Some((depot.parse().ok()?, path.as_str()?.to_string())))
+        .collect();
+    scripts.sort_unstable();
+    scripts
 }
 
 fn parse_shared(section: Option<&Obj>) -> Vec<(u32, u32)> {
@@ -165,8 +180,18 @@ fn merge(old: Obj, state: &AppState, owner: u64) -> Obj {
         .set("LastOwner", text(owner.to_string()))
         .set("InstalledDepots", Value::Obj(depots_obj(&state.depots)))
         .set_or_drop("SharedDepots", shared_obj(&state.shared_depots))
+        .set_or_drop("InstallScripts", scripts_obj(&state.install_scripts))
         .set("UserConfig", Value::Obj(user))
         .set("MountedConfig", Value::Obj(mounted))
+}
+
+/// `"<depot>" "<path>"`, as Steam writes `InstallScripts`; `None` without any.
+fn scripts_obj(scripts: &[(u32, String)]) -> Option<Obj> {
+    (!scripts.is_empty()).then(|| {
+        scripts.iter().fold(Obj::default(), |o, (depot, path)| {
+            o.with(&depot.to_string(), path.clone())
+        })
+    })
 }
 
 /// `"<depot>" "<app>"`, as Steam writes `SharedDepots`; `None` without any.
@@ -270,6 +295,10 @@ mod tests {
             complete: true,
             disabled_dlc: vec![998, 1001],
             shared_depots: vec![(228988, 228980), (228989, 228980)],
+            install_scripts: vec![(
+                228988,
+                r"_CommonRedist\DirectX\Jun2010\installscript.vdf".into(),
+            )],
         }
     }
 
@@ -290,14 +319,23 @@ mod tests {
         let doc = vdf::parse(&text).unwrap();
         let shared = doc.path(&["AppState", "SharedDepots"]).unwrap();
         assert_eq!(shared.str("228988"), Some("228980"));
+        // Steam's escapes: one backslash in the path is two in the file.
+        assert!(
+            text.contains(
+                "\"228988\"\t\t\"_CommonRedist\\\\DirectX\\\\Jun2010\\\\installscript.vdf\""
+            ),
+            "{text}"
+        );
         // None left: the section goes.
         let none = AppState {
             shared_depots: vec![],
+            install_scripts: vec![],
             ..state()
         };
         write(&path, &none, 7656).unwrap();
         let text = std::fs::read_to_string(&path).unwrap();
         assert!(!text.contains("SharedDepots"), "{text}");
+        assert!(!text.contains("InstallScripts"), "{text}");
     }
 
     #[test]
