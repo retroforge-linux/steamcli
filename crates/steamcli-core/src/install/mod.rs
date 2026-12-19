@@ -135,6 +135,8 @@ pub async fn install_app(
         shared: shared.depots,
     };
     if plan.todo.is_empty() {
+        // Only shared depots, if any, came down: they leave the progress open for the game's.
+        progress.set_phase(depot::Phase::Done);
         let mut out = job.settle(plan.keep.clone(), Vec::new())?;
         if shared.changed {
             out.up_to_date = false;
@@ -148,6 +150,7 @@ pub async fn install_app(
     };
     let fetched = job.fetch(&cdn, opts.verify).await?;
     if fetched.jobs.is_empty() {
+        progress.set_phase(depot::Phase::Done);
         return job.settle(fetched.kept, fetched.skipped);
     }
     job.transfer(cdn, fetched, progress).await

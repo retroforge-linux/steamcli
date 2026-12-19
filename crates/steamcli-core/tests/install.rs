@@ -601,13 +601,21 @@ const REDIST: u32 = 700;
 
 impl Env {
     async fn install_app(&self, app_id: u32) -> Result<Outcome, Error> {
+        self.install_app_with(app_id, Arc::default()).await
+    }
+
+    async fn install_app_with(
+        &self,
+        app_id: u32,
+        progress: Arc<depot::Progress>,
+    ) -> Result<Outcome, Error> {
         install::install(
             &self.session,
             &self.library,
             app_id,
             &self.owned,
             &Options::default(),
-            Arc::default(),
+            progress,
         )
         .await
     }
@@ -640,9 +648,12 @@ impl Env {
 async fn other_apps_depots_go_where_steam_puts_them() {
     let env = env().await;
 
-    let out = env.install_app(UBI).await.unwrap();
+    let progress = Arc::new(depot::Progress::default());
+    let out = env.install_app_with(UBI, progress.clone()).await.unwrap();
 
     assert!(!out.up_to_date);
+    // One progress for the shared depot and the game's: done once the game's are in.
+    assert_eq!(progress.phase(), depot::Phase::Done);
     let game = env.library.common().join("Ubi Game");
     for (name, data) in content::ubi_files()
         .iter()
@@ -699,8 +710,14 @@ async fn other_apps_depots_go_where_steam_puts_them() {
 
     // Nothing to do the second time, for the game or its shared depot.
     let chunks = env.cdn.chunk_requests();
-    let again = env.install_app(UBI).await.unwrap();
+    let progress = Arc::new(depot::Progress::default());
+    let again = env.install_app_with(UBI, progress.clone()).await.unwrap();
     assert!(again.up_to_date);
+    assert_eq!(
+        progress.phase(),
+        depot::Phase::Done,
+        "done with nothing to download too"
+    );
     assert_eq!(env.cdn.chunk_requests(), chunks);
     // An update of the redistributables keeps to what is installed.
     assert!(env.install_app(REDIST).await.unwrap().up_to_date);

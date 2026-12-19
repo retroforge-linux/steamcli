@@ -233,6 +233,9 @@ pub(super) async fn install(
                 depot::Error::Cancelled => Error::Cancelled,
                 e => Error::Depot(e),
             })?;
+        // The game's own depots follow in the same progress: `depot::install` ended it as done,
+        // which showed the game done at 100% and then its own download from the start.
+        progress.set_phase(depot::Phase::Preparing);
         for m in &manifests {
             library.cache_manifest(m)?;
         }
