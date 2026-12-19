@@ -459,11 +459,13 @@ fn struct_return(kind: &str, name: &str) -> Option<usize> {
 
 /// The slot order of the macOS/Linux compilers (Itanium C++ ABI): the same
 /// as MSVC's except that MSVC reverses overloads of one name, e.g.
-/// GetStat(float) before GetStat(int32). Swap those pairs back.
+/// GetStat(float) before GetStat(int32), or ISteamUGC's
+/// CreateQueryAllUGCRequest(cursor) before CreateQueryAllUGCRequest(page).
+/// Swap those pairs back.
 #[cfg_attr(windows, allow(dead_code))]
 pub fn itanium_order(methods: &[&'static str]) -> Vec<&'static str> {
     let overloads = |a: &str, b: &str| {
-        [("Float", "Int32"), ("Double", "Int64")]
+        [("Float", "Int32"), ("Double", "Int64"), ("Cursor", "Page")]
             .iter()
             .any(|(x, y)| {
                 a.strip_suffix(x)
@@ -576,6 +578,24 @@ mod tests {
         );
         let i = m.iter().position(|n| *n == "GetGlobalStatInt64").unwrap();
         assert_eq!(m[i + 1], "GetGlobalStatDouble");
+        // ISteamUGC's two CreateQueryAllUGCRequest: by page first, as the SDK declares them
+        // (Cities: Skylines crashed calling it by page into the cursor one).
+        let (_, m) = layout("STEAMUGC_INTERFACE_VERSION021").unwrap();
+        assert_eq!(
+            &m[1..3],
+            &[
+                "CreateQueryAllUGCRequestCursor",
+                "CreateQueryAllUGCRequestPage"
+            ]
+        );
+        let m = itanium_order(m);
+        assert_eq!(
+            &m[1..3],
+            &[
+                "CreateQueryAllUGCRequestPage",
+                "CreateQueryAllUGCRequestCursor"
+            ]
+        );
         // Nothing else moves.
         let (_, u) = layout("SteamUser023").unwrap();
         assert_eq!(itanium_order(u), u.to_vec());
