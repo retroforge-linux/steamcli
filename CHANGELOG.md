@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.1.11 — 2026-12-19
+
+- A game whose shared depots (Steamworks Shared, its runtimes) are installed
+  first no longer shows its download as done when they finish: the progress
+  went to 100%, then started again from 0 for the game's own depots (Stealth
+  Inc 2).
+- `ISteamUGC::CreateQueryAllUGCRequest`'s two overloads are in the order a
+  Linux caller's vtable has them, page first, then cursor. A query by page ran
+  the cursor overload, which read the page number as a pointer and crashed
+  (Cities: Skylines at its main menu).
+
 ## 0.1.10 — 2026-12-17
 
 - Steam copies of games that need a key from their publisher's launcher get it:
