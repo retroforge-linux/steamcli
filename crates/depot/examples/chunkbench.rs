@@ -33,8 +33,8 @@ fn vzip(plain: &[u8]) -> Vec<u8> {
 }
 
 fn vzstd(plain: &[u8]) -> Vec<u8> {
-    let frame =
-        ruzstd::encoding::compress_to_vec(plain, ruzstd::encoding::CompressionLevel::Fastest);
+    let mut frame = Vec::with_capacity(zstd_safe::compress_bound(plain.len()));
+    zstd_safe::compress(&mut frame, plain, 19).unwrap();
     let mut out = b"VSZa\0\0\0\0".to_vec();
     out.extend_from_slice(&frame);
     out.extend_from_slice(&[0; 15]);

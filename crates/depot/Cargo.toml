@@ -26,7 +26,8 @@ aes = "0.8"
 cbc = "0.1"
 ecb = "0.1"
 sha1.workspace = true
-ruzstd = "0.9.1"
+# libzstd (C, static): 4-6x ruzstd on an ARM handheld.
+zstd-safe = { version = "7", default-features = false, features = ["std"] }
 zip = { version = "9", default-features = false, features = ["deflate-flate2-zlib-ng"] }
 
 [[example]]

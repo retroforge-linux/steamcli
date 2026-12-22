@@ -144,19 +144,25 @@ mod lzma_sdk {
 }
 
 /// Valve's zstd wrapper: "VSZa" + u32 crc, then a zstd frame, then a footer.
+/// Decoded in one call into a buffer of the frame's own size, so a frame can't
+/// make the decoder allocate a window of its choosing.
 fn vzstd(data: &[u8]) -> Result<Vec<u8>> {
+    let failed = |code| Error::Format(format!("zstd: {}", zstd_safe::get_error_name(code)));
     let payload = data
         .get(8..)
         .ok_or_else(|| Error::Format("bad VZstd chunk".into()))?;
-    let dec = ruzstd::decoding::StreamingDecoder::new(payload)
-        .map_err(|e| Error::Format(format!("zstd: {e}")))?;
-    let mut out = Vec::new();
-    dec.take(MAX_CHUNK_SIZE as u64 + 1)
-        .read_to_end(&mut out)
-        .map_err(|e| Error::Format(format!("zstd: {e}")))?;
-    if out.len() > MAX_CHUNK_SIZE {
+    let frame = &payload[..zstd_safe::find_frame_compressed_size(payload).map_err(failed)?];
+    let size = match zstd_safe::get_frame_content_size(frame) {
+        Ok(Some(size)) => size,
+        // The header doesn't say: room for the largest chunk, and an error past it.
+        Ok(None) => MAX_CHUNK_SIZE as u64,
+        Err(_) => return Err(Error::Format("bad VZstd chunk".into())),
+    };
+    if size > MAX_CHUNK_SIZE as u64 {
         return Err(Error::Format("vzstd chunk exceeds 32 MiB limit".into()));
     }
+    let mut out = Vec::with_capacity(size as usize);
+    zstd_safe::decompress(&mut out, frame).map_err(failed)?;
     Ok(out)
 }
 
@@ -312,6 +318,73 @@ mod tests {
             let out = decode(&enc, &key).unwrap();
             assert_eq!(out.len(), plain.len());
             assert!(out == plain, "lzma round trip of {} bytes", plain.len());
+        }
+    }
+
+    /// Valve's VZstd wrapper around one zstd frame, footer included.
+    fn vzstd_of(frame: &[u8]) -> Vec<u8> {
+        let mut out = b"VSZa\0\0\0\0".to_vec();
+        out.extend_from_slice(frame);
+        out.extend_from_slice(&[0; 12]);
+        out.extend_from_slice(b"zsv");
+        out
+    }
+
+    fn zstd_frame(plain: &[u8], level: i32, with_size: bool) -> Vec<u8> {
+        use zstd_safe::{CCtx, CParameter};
+        let mut c = CCtx::create();
+        c.set_parameter(CParameter::CompressionLevel(level))
+            .unwrap();
+        c.set_parameter(CParameter::ContentSizeFlag(with_size))
+            .unwrap();
+        let mut out = Vec::with_capacity(zstd_safe::compress_bound(plain.len()));
+        c.compress2(&mut out, plain).unwrap();
+        out
+    }
+
+    #[test]
+    fn decodes_zstd_chunks() {
+        let key = [6u8; 32];
+        let text: Vec<u8> = b"steam depot chunk "
+            .iter()
+            .copied()
+            .cycle()
+            .take(3 << 20)
+            .collect();
+        for plain in [
+            Vec::new(),
+            vec![7u8],
+            noise(1 << 20, 5),
+            [noise(300_000, 6), text[..700_000].to_vec()].concat(),
+            text,
+        ] {
+            for (level, with_size) in [(3, true), (19, true), (3, false)] {
+                let chunk = vzstd_of(&zstd_frame(&plain, level, with_size));
+                let enc = crate::crypto::symmetric_encrypt(&chunk, &key, [4u8; 16]);
+                assert!(
+                    decode(&enc, &key).unwrap() == plain,
+                    "zstd -{level}, {} bytes",
+                    plain.len()
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn rejects_broken_and_oversized_zstd_chunks() {
+        let frame = zstd_frame(&noise(200_000, 7), 3, true);
+        assert!(
+            decompress(&vzstd_of(&frame[..frame.len() / 2])).is_err(),
+            "cut short"
+        );
+        assert!(decompress(&vzstd_of(b"not a zstd frame")).is_err());
+        let mut damaged = frame.clone();
+        damaged[4..12].fill(0xff);
+        assert!(decompress(&vzstd_of(&damaged)).is_err(), "damaged header");
+        // 33 MiB from a few KB, with and without the size in the header.
+        let big = vec![0u8; 33 << 20];
+        for with_size in [true, false] {
+            assert!(decompress(&vzstd_of(&zstd_frame(&big, 3, with_size))).is_err());
         }
     }
 

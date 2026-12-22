@@ -38,7 +38,8 @@ flate2 = { version = "1", default-features = false, features = ["zlib-ng"] }
 rsa = "0.9"
 rand = "0.8"
 base64 = "0.22"
-sha1 = "0.10"
+# 0.11 uses the ARMv8 SHA-1 instructions (checked at run time); 0.10 has software only.
+sha1 = "0.11"
 
 # Async + network
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "sync"] }

@@ -271,7 +271,7 @@ publishes the archives, `SHA256SUMS` and build provenance.
 `vdf`, `proto`, `net`, `auth` and `depot` come from
 [SteamInRust](https://github.com/madonchik123/SteamInRust) (MIT); see
 `NOTICE` and `LICENSE-SteamInRust`. Changes from upstream: rustls (ring)
-instead of OpenSSL, zip 9 / ruzstd 0.9 (security advisories), renamed temp
+instead of OpenSSL, zip 9 (security advisory), libzstd instead of ruzstd, renamed temp
 files and environment variables, and clippy fixes.
 
 ## Runtime requirements
