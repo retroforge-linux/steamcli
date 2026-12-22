@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.1.12 — 2026-12-22
+
+- Installs, updates and `verify` use less CPU on ARM. Chunks and files are
+  checked with the CPU's SHA-1 instructions where it has them (2.5-3.6x as fast
+  on a Snapdragon 865), and chunks Steam packs with zstd are decoded by libzstd
+  instead of ruzstd (4-6x). The Steamworks SDK Redist's install takes about a
+  quarter less CPU time.
+
 ## 0.1.11 — 2026-12-19
 
 - A game whose shared depots (Steamworks Shared, its runtimes) are installed
