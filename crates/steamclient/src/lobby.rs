@@ -55,6 +55,8 @@ pub fn imp(name: &str) -> Option<Fp> {
         "SetLobbyJoinable" => f!(set_joinable),
         "GetLobbyOwner" => f!(ret::owner),
         "SetLobbyOwner" => f!(set_owner),
+        "SetLobbyGameServer" => f!(set_game_server),
+        "GetLobbyGameServer" => f!(get_game_server),
         _ => None,
     }
 }
@@ -80,6 +82,8 @@ struct Lobbies {
     filters: Vec<LobbyFilter>,
     count: i32,
     chat: HashMap<u64, Vec<(u64, Vec<u8>)>>,
+    /// The game server set for a lobby: IP, port, Steam ID (0 for what isn't set).
+    servers: HashMap<u64, (u32, u16, u64)>,
     /// Bumped on every local change; a send carries the newest state only.
     generation: HashMap<(u64, bool), u64>,
     /// Data we changed that Steam hasn't confirmed yet: pushes of older
@@ -314,6 +318,7 @@ extern "C" fn leave(_t: This, lobby: u64) {
     let was_in = lobbies().joined.remove(&lobby);
     if was_in {
         lobbies().chat.remove(&lobby);
+        lobbies().servers.remove(&lobby);
         std::thread::spawn(move || crate::ipc::request(Request::LobbyLeave { lobby }));
         crate::p2p::left_lobby(lobby);
     }
@@ -614,6 +619,66 @@ extern "C" fn set_owner(_t: This, lobby: u64, new_owner: u64) -> bool {
     true
 }
 
+/// The owner tells the lobby's members which server to join: Steam sends each of them
+/// LobbyGameCreated_t (apply).
+extern "C" fn set_game_server(_t: This, lobby: u64, ip: u32, port: u16, server: u64) {
+    let me = me();
+    {
+        let mut l = lobbies();
+        if !is_owner(&l, lobby, me) {
+            crate::log!("lobby {lobby}: a game server set by someone who doesn't own it");
+            return;
+        }
+        l.servers.insert(lobby, (ip, port, server));
+    }
+    std::thread::spawn(move || {
+        crate::ipc::request(Request::LobbySetGameServer {
+            lobby,
+            ip,
+            port,
+            server,
+        })
+    });
+}
+
+/// The game server in a lobby's own data, where Steam keeps it for those who weren't in the
+/// lobby when it was set.
+fn server_in_data(data: &[(String, String)]) -> (u32, u16, u64) {
+    let get = |key| find(data, key).map(|v| v.trim()).unwrap_or_default();
+    let ip = get("__gameserverIP");
+    let ip = ip
+        .parse()
+        .or_else(|_| ip.parse::<std::net::Ipv4Addr>().map(u32::from))
+        .unwrap_or(0);
+    (
+        ip,
+        get("__gameserverPort").parse().unwrap_or(0),
+        get("__gameserverSteamID").parse().unwrap_or(0),
+    )
+}
+
+extern "C" fn get_game_server(
+    _t: This,
+    lobby: u64,
+    ip: *mut u32,
+    port: *mut u16,
+    server: *mut u64,
+) -> bool {
+    let found = {
+        let l = lobbies();
+        let told = l.servers.get(&lobby).copied();
+        told.or_else(|| l.known.get(&lobby).map(|x| server_in_data(&x.data)))
+    };
+    // Set means one or the other: an address, or a Steam ID.
+    let Some(s) = found.filter(|s| (s.0 != 0 && s.1 != 0) || s.2 != 0) else {
+        return false;
+    };
+    put(ip, s.0);
+    put(port, s.1);
+    put(server, s.2);
+    true
+}
+
 // ------------------------------------------------------------------ chat
 
 extern "C" fn send_chat(_t: This, lobby: u64, data: *const u8, len: i32) -> bool {
@@ -775,6 +840,7 @@ fn apply(e: GameEvent) {
             port,
             server,
         } => {
+            lobbies().servers.insert(lobby, (ip, port, server));
             let mut b = Bytes::new(24);
             b.u64(0, lobby)
                 .u64(8, server)
@@ -847,6 +913,62 @@ mod tests {
         assert_eq!(data_update(1, 2, true).len(), 24);
         assert_eq!(chat_update(1, 2, 1).len(), 32);
         assert_eq!(enter(1, 1)[16], 1);
+    }
+
+    #[test]
+    fn a_lobbys_game_server() {
+        let t: This = std::ptr::null_mut();
+        let (lobby, other) = (109775240000000001, 109775240000000002);
+        let get = |lobby| {
+            let (mut ip, mut port, mut id) = (7u32, 7u16, 7u64);
+            get_game_server(t, lobby, &mut ip, &mut port, &mut id).then_some((ip, port, id))
+        };
+        assert_eq!(get(lobby), None);
+        // Only the lobby's owner sets it.
+        set_game_server(t, lobby, 0x7F000001, 27015, 0);
+        assert_eq!(get(lobby), None);
+        // As Steam tells the members, and what the game asks for after.
+        let told = |ip, port, server| {
+            apply(GameEvent::LobbyGameServer {
+                lobby,
+                ip,
+                port,
+                server,
+            })
+        };
+        told(0x7F000001, 27015, 0);
+        assert_eq!(get(lobby), Some((0x7F000001, 27015, 0)));
+        told(0, 0, 90071992547409921);
+        assert_eq!(get(lobby), Some((0, 0, 90071992547409921)));
+        assert_eq!(get(other), None);
+        // Neither an address nor an ID: none set.
+        told(0x7F000001, 0, 0);
+        assert_eq!(get(lobby), None);
+        lobbies().servers.remove(&lobby);
+        // Joined after it was set: it's in the lobby's data.
+        let data = |ip: &str, port: &str, id: &str| {
+            let pair = |k: &str, v: &str| (k.to_string(), v.to_string());
+            let l = Lobby {
+                id: lobby,
+                data: vec![
+                    pair("name", "x"),
+                    pair("__gameserverIP", ip),
+                    pair("__gameserverPort", port),
+                    pair("__gameserverSteamID", id),
+                ],
+                ..Default::default()
+            };
+            lobbies().known.insert(lobby, l);
+        };
+        data("2130706433", "27015", "0");
+        assert_eq!(get(lobby), Some((0x7F000001, 27015, 0)));
+        data("127.0.0.1", "27015", "");
+        assert_eq!(get(lobby), Some((0x7F000001, 27015, 0)));
+        data("0", "0", "90277050761894917");
+        assert_eq!(get(lobby), Some((0, 0, 90277050761894917)));
+        data("0", "0", "0");
+        assert_eq!(get(lobby), None);
+        lobbies().known.remove(&lobby);
     }
 
     #[test]

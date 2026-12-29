@@ -18,6 +18,9 @@
   versions have. They wrote 64 bits, over 4 bytes of the game's memory.
 - `ISteamInventory::SetProperty` and `ISteamUGC::GetQueryUGCKeyValueTag`: their
   overloads are in a Linux caller's order, so each call runs its own one.
+- A game's lobby can name the server its players are to join
+  (`SetLobbyGameServer`, `GetLobbyGameServer`), also for a player who enters
+  the lobby later.
 - `ISteamNetworkingUtils` writes and reads players and addresses as text
   (`steamid:…`, `1.2.3.4:27015`), in the forms Valve's GameNetworkingSockets
   has. Games got nothing back and showed or sent whatever their buffer held.

@@ -111,6 +111,13 @@ pub enum Request {
         lobby: u64,
         owner: u64,
     },
+    /// The game server the lobby's members are to join: an address, a Steam ID, or both.
+    LobbySetGameServer {
+        lobby: u64,
+        ip: u32,
+        port: u16,
+        server: u64,
+    },
     LobbyInvite {
         lobby: u64,
         user: u64,

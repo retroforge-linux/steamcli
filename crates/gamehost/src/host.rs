@@ -710,6 +710,15 @@ impl Host {
                 steam::lobby_set_owner(&conn, app_id, lobby, owner);
                 let _ = reply.send(Reply::Ok);
             }
+            Request::LobbySetGameServer {
+                lobby,
+                ip,
+                port,
+                server,
+            } => {
+                steam::lobby_set_game_server(&conn, app_id, lobby, ip, port, server);
+                let _ = reply.send(Reply::Ok);
+            }
             Request::LobbyInvite { lobby, user } => {
                 steam::lobby_invite(&conn, app_id, lobby, user);
                 let _ = reply.send(Reply::Ok);

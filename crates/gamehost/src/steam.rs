@@ -721,6 +721,7 @@ pub const EMSG_MMS_LOBBY_DATA: u32 = 6612;
 pub const EMSG_MMS_SEND_LOBBY_CHAT: u32 = 6613;
 pub const EMSG_MMS_LOBBY_CHAT: u32 = 6614;
 pub const EMSG_MMS_SET_LOBBY_OWNER: u32 = 6615;
+pub const EMSG_MMS_SET_LOBBY_GAME_SERVER: u32 = 6617;
 pub const EMSG_MMS_LOBBY_GAME_SERVER_SET: u32 = 6618;
 pub const EMSG_MMS_USER_JOINED_LOBBY: u32 = 6619;
 pub const EMSG_MMS_USER_LEFT_LOBBY: u32 = 6620;
@@ -734,8 +735,8 @@ use proto::webui::{
     CMsgClientMmsInviteToLobby, CMsgClientMmsJoinLobby, CMsgClientMmsJoinLobbyResponse,
     CMsgClientMmsLeaveLobby, CMsgClientMmsLobbyChatMsg, CMsgClientMmsLobbyData,
     CMsgClientMmsLobbyGameServerSet, CMsgClientMmsSendLobbyChatMsg, CMsgClientMmsSetLobbyData,
-    CMsgClientMmsSetLobbyDataResponse, CMsgClientMmsSetLobbyOwner, CMsgClientMmsUserJoinedLobby,
-    CMsgClientMmsUserLeftLobby, MmsKeyValuePair,
+    CMsgClientMmsSetLobbyDataResponse, CMsgClientMmsSetLobbyGameServer, CMsgClientMmsSetLobbyOwner,
+    CMsgClientMmsUserJoinedLobby, CMsgClientMmsUserLeftLobby, CMsgIpAddress, MmsKeyValuePair,
 };
 
 /// Matchmaking messages go to the game's own matchmaking service: Steam
@@ -1033,6 +1034,44 @@ pub fn lobby_set_owner(conn: &Connection, app_id: AppId, lobby: u64, owner: u64)
             steam_id_new_owner: Some(owner),
         },
     );
+}
+
+/// Which server the lobby's members are to join; Steam tells each of them.
+pub fn lobby_set_game_server(
+    conn: &Connection,
+    app_id: AppId,
+    lobby: u64,
+    ip: u32,
+    port: u16,
+    server: u64,
+) {
+    let _ = mms_send(
+        conn,
+        app_id,
+        EMSG_MMS_SET_LOBBY_GAME_SERVER,
+        &game_server_msg(app_id, lobby, ip, port, server),
+    );
+}
+
+fn game_server_msg(
+    app_id: AppId,
+    lobby: u64,
+    ip: u32,
+    port: u16,
+    server: u64,
+) -> CMsgClientMmsSetLobbyGameServer {
+    CMsgClientMmsSetLobbyGameServer {
+        app_id: Some(app_id),
+        steam_id_lobby: Some(lobby),
+        deprecated_game_server_ip: Some(ip),
+        game_server_port: Some(port.into()),
+        game_server_steam_id: Some(server),
+        game_server_ip: Some(CMsgIpAddress {
+            v4: Some(ip),
+            ..Default::default()
+        }),
+        ..Default::default()
+    }
 }
 
 pub fn lobby_invite(conn: &Connection, app_id: AppId, lobby: u64, user: u64) {
@@ -1688,6 +1727,24 @@ pub fn language_id(name: &str) -> i32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_lobbys_game_server_as_steam_reads_it() {
+        use prost::Message;
+        let sent = game_server_msg(480, 109775240000000001, 0x7F000001, 27015, 7);
+        // What Steam passes on to the members has the same fields.
+        let got = CMsgClientMmsLobbyGameServerSet::decode(&*sent.encode_to_vec()).unwrap();
+        assert_eq!(
+            (got.app_id(), got.steam_id_lobby()),
+            (480, 109775240000000001)
+        );
+        assert_eq!(got.game_server_ip.as_ref().unwrap().v4(), 0x7F000001);
+        assert_eq!(got.deprecated_game_server_ip(), 0x7F000001);
+        assert_eq!(
+            (got.game_server_port(), got.game_server_steam_id()),
+            (27015, 7)
+        );
+    }
 
     /// Binary KeyValues writer for test schemas.
     fn kv(obj: &vdf::Obj, out: &mut Vec<u8>) {
