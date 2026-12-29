@@ -1435,7 +1435,7 @@ mod tests {
 
     #[tokio::test]
     async fn snapshot_carries_the_account_to_an_offline_start() {
-        let me = 76561197960287931;
+        let me = 76561197960287935;
         offline::set_root(root());
         let snap = protocol::Session {
             persona_name: "Gordon".into(),
