@@ -718,6 +718,9 @@ mod tests {
             "FileExists"
         );
         assert_eq!(at("STEAMHTTP_INTERFACE_VERSION001", 6), "DeferHTTPRequest");
+        // SDK 1.47-1.52's networking: how a game asks for its connections' callbacks, and runs them.
+        assert_eq!(at("SteamNetworkingUtils003", 14), "SetConfigValue");
+        assert_eq!(at("SteamNetworkingSockets009", 39), "RunCallbacks");
         // A version is in one table only, and a method with other arguments has no implementation.
         for (v, kind, methods) in crate::tables_old::LAYOUTS {
             assert_eq!(layouts().filter(|(x, _, _)| x == v).count(), 1, "{v}");

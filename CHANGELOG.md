@@ -9,6 +9,10 @@
   looking up a leaderboard would have run `ResetAllStats`. The slots are the
   ones Proton declares (SteamInRust fixed `SteamClient011` in ead145a). A method
   whose arguments were different then answers 0.
+- Games built on Steamworks SDK 1.47-1.52 (2020-21) hear of their connections:
+  `SteamNetworkingUtils003` and `SteamNetworkingSockets009` had a later SDK's
+  slots, so setting the connection callback and running the callbacks answered
+  nothing.
 - `ISteamRemoteStorage::GetQuota` up to version 013 and
   `ISteamUGC::GetQueryUGCStatistic` up to 008 write the 32-bit numbers those
   versions have. They wrote 64 bits, over 4 bytes of the game's memory.
