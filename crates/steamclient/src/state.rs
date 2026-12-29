@@ -468,6 +468,9 @@ impl Bytes {
     pub fn u8(&mut self, at: usize, v: u8) -> &mut Self {
         self.put(at, &[v])
     }
+    pub fn bytes(&mut self, at: usize, v: &[u8]) -> &mut Self {
+        self.put(at, v)
+    }
     pub fn str(&mut self, at: usize, max: usize, s: &str) -> &mut Self {
         let n = s.len().min(max.saturating_sub(1));
         self.put(at, &s.as_bytes()[..n])

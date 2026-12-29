@@ -18,6 +18,9 @@
   versions have. They wrote 64 bits, over 4 bytes of the game's memory.
 - `ISteamInventory::SetProperty` and `ISteamUGC::GetQueryUGCKeyValueTag`: their
   overloads are in a Linux caller's order, so each call runs its own one.
+- `ISteamNetworkingUtils` writes and reads players and addresses as text
+  (`steamid:…`, `1.2.3.4:27015`), in the forms Valve's GameNetworkingSockets
+  has. Games got nothing back and showed or sent whatever their buffer held.
 - zbus 5.19.1, for RUSTSEC-2026-0724: a message with an unknown header field
   could cut steamcli off from D-Bus.
 

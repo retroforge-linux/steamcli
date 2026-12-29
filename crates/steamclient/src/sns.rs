@@ -17,7 +17,7 @@ use crate::gns::conn::{Conn as Proto, Io, State as PState, VPORT_MESSAGES};
 use crate::gns::crypto::LocalCert;
 use crate::gns::engine::{self, Engine};
 use crate::gns::msg::Rendezvous;
-use crate::ifaces::{This, copy_out, put, slice};
+use crate::ifaces::{This, copy_out, put, slice, text};
 use crate::state::Bytes;
 use crate::vt::Fp;
 use std::collections::{HashMap, VecDeque};
@@ -1459,6 +1459,11 @@ pub fn imp(kind: &str, name: &str) -> Option<Fp> {
             "ParsePingLocationString" => f!(u_parse_ping),
             "GetPingToDataCenter" | "GetDirectPingToPOP" => f!(minus_one),
             "SetConfigValue" => f!(u_set_config),
+            "SteamNetworkingIPAddr_ToString" => f!(u_addr_to_string),
+            "SteamNetworkingIPAddr_ParseString" => f!(u_parse_addr),
+            "SteamNetworkingIdentity_ToString" => f!(u_identity_to_string),
+            "SteamNetworkingIdentity_ParseString" => f!(u_parse_identity),
+            "GetIPv4FakeIPType" | "SteamNetworkingIPAddr_GetFakeIPType" => f!(u_fake_ip),
             _ => None,
         },
         _ => None,
@@ -1898,6 +1903,155 @@ extern "C" fn u_parse_ping(_t: This, _s: *const c_char, out: *mut u8) -> bool {
     true
 }
 
+// Players and addresses as text, in the forms of Valve's GameNetworkingSockets
+// (steamnetworkingsockets_shared.cpp): games show them, and send them to each other.
+
+/// SteamNetworkingIPAddr: an IPv6 address (IPv4 as ::ffff:a.b.c.d), then the port.
+const ADDR: usize = 18;
+
+fn addr_text(d: &[u8], with_port: bool) -> String {
+    let ip = std::net::Ipv6Addr::from(<[u8; 16]>::try_from(&d[..16]).unwrap());
+    let port = u16::from_le_bytes([d[16], d[17]]);
+    match (ip.to_ipv4_mapped(), with_port) {
+        (Some(v4), true) => format!("{v4}:{port}"),
+        (Some(v4), false) => v4.to_string(),
+        (None, true) => format!("[{ip}]:{port}"),
+        (None, false) => ip.to_string(),
+    }
+}
+
+fn parse_addr(s: &str) -> Option<[u8; ADDR]> {
+    let (ip, port) = match s.parse::<SocketAddr>() {
+        Ok(a) => (a.ip(), a.port()),
+        Err(_) => {
+            let bare = s.strip_prefix('[').and_then(|s| s.strip_suffix(']'));
+            (bare.unwrap_or(s).parse().ok()?, 0)
+        }
+    };
+    let ip = match ip {
+        std::net::IpAddr::V4(ip) => ip.to_ipv6_mapped(),
+        std::net::IpAddr::V6(ip) => ip,
+    };
+    let mut d = [0; ADDR];
+    d[..16].copy_from_slice(&ip.octets());
+    d[16..].copy_from_slice(&port.to_le_bytes());
+    Some(d)
+}
+
+/// ESteamNetworkingIdentityType.
+const ID_IP: i32 = 1;
+const ID_STRING: i32 = 2;
+const ID_BYTES: i32 = 3;
+const ID_UNKNOWN: i32 = 4;
+const ID_STEAM: i32 = 16;
+const ID_XBOX: i32 = 17;
+const ID_PSN: i32 = 18;
+
+/// A SteamNetworkingIdentity: its type, the size of its data, the data.
+fn identity_text(d: &[u8]) -> String {
+    let data = &d[8..IDENTITY];
+    let number = || u64::from_le_bytes(data[..8].try_into().unwrap());
+    let string = || {
+        let end = data.iter().position(|b| *b == 0).unwrap_or(data.len());
+        String::from_utf8_lossy(&data[..end]).into_owned()
+    };
+    match i32_at(d, 0).unwrap_or(0) {
+        0 => "invalid".into(),
+        ID_STEAM => format!("steamid:{}", number()),
+        ID_XBOX => format!("xboxpwid:{}", string()),
+        ID_PSN => format!("psn:{}", number()),
+        ID_IP => format!("ip:{}", addr_text(data, data[16..18] != [0, 0])),
+        ID_STRING => format!("str:{}", string()),
+        ID_BYTES => {
+            let n = i32_at(d, 4).unwrap_or(0).clamp(0, 32) as usize;
+            let hex: String = data[..n].iter().map(|b| format!("{b:02x}")).collect();
+            format!("gen:{hex}")
+        }
+        ID_UNKNOWN => string(),
+        other => format!("bad_type:{other}"),
+    }
+}
+
+fn parse_identity(s: &str) -> Option<Vec<u8>> {
+    let make = |kind: i32, data: &[u8]| {
+        let mut b = Bytes::new(IDENTITY);
+        b.i32(0, kind).i32(4, data.len() as i32).bytes(8, data);
+        b.0
+    };
+    // A string and its end, in at most `max` bytes.
+    let string = |kind: i32, s: &str, max: usize| {
+        (s.len() < max).then(|| make(kind, &[s.as_bytes(), &[0]].concat()))
+    };
+    let (prefix, rest) = s.split_once(':')?;
+    match prefix {
+        "steamid" => {
+            let id: u64 = rest.parse().ok()?;
+            // A real account: its universe and account type are set.
+            let valid = (1..=5).contains(&(id >> 56)) && (1..=10).contains(&((id >> 52) & 0xF));
+            valid.then(|| make(ID_STEAM, &id.to_le_bytes()))
+        }
+        "xboxpwid" => string(ID_XBOX, rest, 33),
+        "psn" => Some(make(ID_PSN, &rest.parse::<u64>().ok()?.to_le_bytes())),
+        "ip" => Some(make(ID_IP, &parse_addr(rest)?)),
+        "str" => string(ID_STRING, rest, 32),
+        "gen" => {
+            let hex = rest.as_bytes();
+            if hex.is_empty() || hex.len() > 64 || hex.len() % 2 != 0 {
+                return None;
+            }
+            let bytes: Option<Vec<u8>> = hex
+                .chunks(2)
+                .map(|h| u8::from_str_radix(std::str::from_utf8(h).ok()?, 16).ok())
+                .collect();
+            Some(make(ID_BYTES, &bytes?))
+        }
+        // A kind this version doesn't know: kept as it is.
+        _ => {
+            let known = |c: u8| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'_';
+            let ok = (1..=16).contains(&prefix.len()) && prefix.bytes().all(known);
+            ok.then(|| string(ID_UNKNOWN, s, 128)).flatten()
+        }
+    }
+}
+
+extern "C" fn u_addr_to_string(
+    _t: This,
+    addr: *const u8,
+    buf: *mut c_char,
+    len: usize,
+    with_port: bool,
+) {
+    if !addr.is_null() {
+        copy_out(&addr_text(slice(addr, ADDR), with_port), buf, len);
+    }
+}
+
+extern "C" fn u_parse_addr(_t: This, out: *mut u8, s: *const c_char) -> bool {
+    let d = parse_addr(&unsafe { text(s) });
+    put(out.cast::<[u8; ADDR]>(), d.unwrap_or_default());
+    d.is_some()
+}
+
+extern "C" fn u_identity_to_string(_t: This, id: *const u8, buf: *mut c_char, len: usize) {
+    if !id.is_null() {
+        copy_out(&identity_text(slice(id, IDENTITY)), buf, len);
+    }
+}
+
+extern "C" fn u_parse_identity(_t: This, out: *mut u8, s: *const c_char) -> bool {
+    let d = parse_identity(&unsafe { text(s) });
+    let bytes = d.as_deref().unwrap_or(&[0; IDENTITY]);
+    if !out.is_null() {
+        unsafe { std::ptr::copy_nonoverlapping(bytes.as_ptr(), out, IDENTITY) };
+    }
+    d.is_some()
+}
+
+/// ESteamNetworkingFakeIPType "NotFake": steamcli hands out no fake addresses.
+extern "C" fn u_fake_ip() -> i32 {
+    1
+}
+
 /// A callback set for the whole game.
 fn set_global_callback(value: i32, f: usize) -> bool {
     let mut c = global_callbacks();
@@ -1943,6 +2097,88 @@ extern "C" fn u_set_config(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn players_and_addresses_as_text() {
+        let mut buf = [0x55 as c_char; 64];
+        let shown = |buf: &[c_char]| {
+            unsafe { std::ffi::CStr::from_ptr(buf.as_ptr()) }
+                .to_str()
+                .unwrap()
+                .to_string()
+        };
+        // There and back, in the forms Valve's library writes.
+        for s in [
+            "steamid:76561197960287930",
+            "ip:1.2.3.4:27015",
+            "ip:10.0.0.1",
+            "ip:[2001:db8::1]:80",
+            "ip:::1",
+            "str:player one",
+            "gen:00ff10",
+            "psn:42",
+            "xboxpwid:abc",
+            "future_kind:x:y",
+        ] {
+            let c = std::ffi::CString::new(s).unwrap();
+            let mut id = [0x55u8; IDENTITY];
+            assert!(
+                u_parse_identity(std::ptr::null_mut(), id.as_mut_ptr(), c.as_ptr()),
+                "{s}"
+            );
+            u_identity_to_string(std::ptr::null_mut(), id.as_ptr(), buf.as_mut_ptr(), 64);
+            assert_eq!(shown(&buf), s);
+        }
+        // Same bytes as the identities the rest of the library makes and reads.
+        let id = parse_identity("steamid:76561197960287930").unwrap();
+        assert_eq!(id, identity(76561197960287930));
+        assert_eq!(steam_id_of(id.as_ptr()), 76561197960287930);
+        assert_eq!(identity_text(&identity(0)), "invalid");
+        for bad in [
+            "",
+            "invalid",
+            "steamid:0",
+            "steamid:x",
+            "ip:1.2.3.400",
+            "gen:abc",
+            "gen:zz",
+            "str:0123456789012345678901234567890123",
+            "Upper:x",
+            ":x",
+        ] {
+            assert_eq!(parse_identity(bad), None, "{bad}");
+        }
+        // What didn't parse leaves an invalid one, not what was there.
+        let mut id = [0x55u8; IDENTITY];
+        assert!(!u_parse_identity(
+            std::ptr::null_mut(),
+            id.as_mut_ptr(),
+            c"nothing".as_ptr()
+        ));
+        assert_eq!(id, [0; IDENTITY]);
+
+        let mut a = [0x55u8; ADDR + 2];
+        assert!(u_parse_addr(
+            std::ptr::null_mut(),
+            a.as_mut_ptr(),
+            c"192.168.1.20:27015".as_ptr()
+        ));
+        assert_eq!(a[ADDR..], [0x55, 0x55]);
+        u_addr_to_string(std::ptr::null_mut(), a.as_ptr(), buf.as_mut_ptr(), 64, true);
+        assert_eq!(shown(&buf), "192.168.1.20:27015");
+        u_addr_to_string(
+            std::ptr::null_mut(),
+            a.as_ptr(),
+            buf.as_mut_ptr(),
+            64,
+            false,
+        );
+        assert_eq!(shown(&buf), "192.168.1.20");
+        // A short buffer gets what fits, ended.
+        u_addr_to_string(std::ptr::null_mut(), a.as_ptr(), buf.as_mut_ptr(), 8, true);
+        assert_eq!(shown(&buf), "192.168");
+        assert_eq!(parse_addr("[::1]"), parse_addr("::1"));
+    }
 
     fn states(n: &mut Net) -> Vec<(u32, i32, i32)> {
         n.events
