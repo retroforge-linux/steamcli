@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.1.13 — 2026-12-29
 
 - Games built on old Steamworks SDKs get the interfaces of their own SDK. 118
   old versions had no slot list and borrowed a neighbour's, so a call could run
