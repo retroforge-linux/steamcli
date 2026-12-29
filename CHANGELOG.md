@@ -24,6 +24,9 @@
 - `ISteamNetworkingUtils` writes and reads players and addresses as text
   (`steamid:…`, `1.2.3.4:27015`), in the forms Valve's GameNetworkingSockets
   has. Games got nothing back and showed or sent whatever their buffer held.
+- A frontend can show the keyboard a game asks Steam for:
+  `game run --text-input SOCKET` or `STEAMCLI_TEXT_INPUT` (see the README).
+  Without one the game is told there is no keyboard, as before.
 - zbus 5.19.1, for RUSTSEC-2026-0724: a message with an unknown header field
   could cut steamcli off from D-Bus.
 

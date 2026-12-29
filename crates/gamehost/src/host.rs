@@ -6,6 +6,7 @@
 //! a game still starts: the account comes from the last online start, stats changed meanwhile
 //! are kept in [`offline`] and sent once a connection comes back, as is the time played.
 
+use crate::keyboard::Keyboard;
 use crate::protocol::{self, Reply, Request};
 use crate::server::{Call, Server};
 use crate::steam::{self, SharedAuth};
@@ -77,6 +78,7 @@ pub struct Host {
     /// The saved login's refresh token: Steam trades it for a web API access token when a
     /// game needs one (inventory item definitions).
     refresh_token: String,
+    keyboard: Keyboard,
 }
 
 impl Host {
@@ -132,6 +134,7 @@ impl Host {
             servers: gameserver::Hosts::default(),
             unconnected: None,
             refresh_token: String::new(),
+            keyboard: Keyboard::default(),
             game,
         };
         Ok((host, calls))
@@ -140,6 +143,11 @@ impl Host {
     /// The saved login's refresh token, for web API access tokens (see [`web_token`]).
     pub fn set_refresh_token(&mut self, token: &str) {
         self.refresh_token = token.to_string();
+    }
+
+    /// Where the frontend that shows keyboards listens (see [`crate::keyboard`]).
+    pub fn set_text_input(&mut self, socket: PathBuf) {
+        self.keyboard = Keyboard::new(socket);
     }
 
     /// `STEAMINRUST_IPC` for the game: `<socket>|<token>`.
@@ -515,6 +523,23 @@ impl Host {
                 .servers
                 .call(&self.ipc, app_id, &token, pid, req, reply);
         }
+        // The keyboard is the frontend's: Steam isn't needed.
+        let req = match req {
+            Request::TextInput { input } => {
+                let game = self.ipc.pusher(&token);
+                return self.keyboard.show(app_id, pid, input, game, reply);
+            }
+            Request::TextInputClose { floating } => {
+                let _ = reply.send(match self.keyboard.close(floating) {
+                    true => Reply::Ok,
+                    false => Reply::Err {
+                        message: "no keyboard is open".into(),
+                    },
+                });
+                return;
+            }
+            req => req,
+        };
         let Some(conn) = self.session.as_ref().map(|s| s.connection().clone()) else {
             let _ = reply.send(self.answer_offline(app_id, pid, req));
             return;
@@ -928,6 +953,9 @@ impl Host {
             | Request::GsStoreStats { .. }
             | Request::GsNetworkingCert { .. }
             | Request::GsRendezvous { .. } => unreachable!("game server calls are routed above"),
+            Request::TextInput { .. } | Request::TextInputClose { .. } => {
+                unreachable!("answered above, without Steam")
+            }
         }
     }
 

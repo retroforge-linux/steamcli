@@ -93,6 +93,10 @@ pub struct GameRunArgs {
     /// Start without signing in to Steam (Steam's offline mode).
     #[arg(long)]
     pub offline: bool,
+    /// The Unix socket of a frontend that shows a keyboard when the game asks for one
+    /// (see the README). Without it the game hears there is none.
+    #[arg(long, env = "STEAMCLI_TEXT_INPUT", value_name = "SOCKET")]
+    pub text_input: Option<std::path::PathBuf>,
     /// The game's command line, after `--`.
     #[arg(last = true, required = true, value_name = "COMMAND")]
     pub command: Vec<std::ffi::OsString>,

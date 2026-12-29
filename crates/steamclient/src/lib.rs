@@ -51,6 +51,7 @@ mod input;
 mod inventory;
 pub mod ipc;
 mod jingle;
+mod keyboard;
 pub mod launcher;
 mod lobby;
 mod missing;

@@ -213,6 +213,15 @@ pub enum Request {
         dialog: String,
         target: String,
     },
+    /// The game wants an on-screen keyboard: [`Reply::Ok`] once it's shown, then
+    /// [`GameEvent::TextInput`] when it closes.
+    TextInput {
+        input: TextInput,
+    },
+    /// Close that keyboard ([`Reply::Err`] when none is open).
+    TextInputClose {
+        floating: bool,
+    },
     /// Invite a friend to play with this connect string (ISteamFriends::InviteUserToGame).
     GameInvite {
         friend: u64,
@@ -544,6 +553,11 @@ pub enum GameEvent {
         port: u16,
         server: u64,
     },
+    /// The keyboard closed: the text, or `None` when cancelled (or floating).
+    TextInput {
+        floating: bool,
+        text: Option<String>,
+    },
     /// A P2P signalling message from another player.
     Signal {
         from: u64,
@@ -753,6 +767,27 @@ pub struct Session {
     /// it belongs to or 0 for the game's own), for `ISteamApps::GetInstalledDepots`.
     #[serde(default)]
     pub depots: Vec<(u32, u32)>,
+}
+
+/// The keyboard a game asks for.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct TextInput {
+    /// Its keys go to the game itself; otherwise it has a text field of its own, and the game
+    /// gets the finished text.
+    pub floating: bool,
+    pub password: bool,
+    pub multiline: bool,
+    pub email: bool,
+    pub numeric: bool,
+    /// What the text is for, in the game's words.
+    pub description: String,
+    /// The text to start from.
+    pub text: String,
+    /// The most characters wanted; 0 is no limit.
+    pub max_chars: u32,
+    /// Floating: the game's text field in its window (x, y, width, height).
+    pub field: [i32; 4],
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]

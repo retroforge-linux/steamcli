@@ -140,6 +140,27 @@ ones and the time played are kept in `<config>/offline/` and sent once a later
 run reaches Steam. The ownership tickets and CD keys Steam last gave are kept
 there too (owner-only files), for games that check them at every start.
 
+### Showing a keyboard (for frontends)
+
+A game can ask Steam for an on-screen keyboard. `game run --text-input SOCKET`
+(or `STEAMCLI_TEXT_INPUT`) names a Unix socket where a frontend listens for
+that; without it the game is told there is no keyboard. Each request is one
+connection: steamcli writes one JSON line, and the frontend answers.
+
+```json
+{"app_id":480,"pid":4242,"floating":false,"password":false,"multiline":false,"email":false,"numeric":false,"description":"Your name","text":"Bob","max_chars":16,"field":[0,0,0,0]}
+```
+
+1. `{"shown":true}` within 3 seconds, once the keyboard is up. The game waits
+   for it. Anything else, or closing the connection, means no keyboard.
+2. `{"text":"…"}` when the player accepts. Closing the connection without it
+   means they cancelled.
+
+With `floating` the game has its own text field, at `field` (x, y, width and
+height in its window): the keyboard types into the game, and step 2 is `{}` or
+closing the connection. steamcli closes the connection when the game takes its
+request back or ends; close the keyboard then.
+
 ## JSON output (for frontends)
 
 With `--json`, stdout carries one JSON object per line

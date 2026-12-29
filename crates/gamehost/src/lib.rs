@@ -21,6 +21,7 @@ pub mod gameserver;
 pub mod host;
 pub mod input_config;
 pub mod inventory;
+pub mod keyboard;
 pub mod legacy_keys;
 pub mod offline;
 pub mod pics;

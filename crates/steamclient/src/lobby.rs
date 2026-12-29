@@ -848,6 +848,7 @@ fn apply(e: GameEvent) {
                 .u32(20, port as u32);
             post(LOBBY_GAME_CREATED, b.0);
         }
+        GameEvent::TextInput { floating, text } => crate::keyboard::closed(floating, text),
         GameEvent::Signal { from, data } => crate::p2p::signal(from, &data),
         GameEvent::Rendezvous { from, data } => crate::sns::rendezvous(from, &data),
         GameEvent::GsRendezvous { from, data } => crate::sns::server_rendezvous(from, &data),

@@ -36,6 +36,7 @@ pub fn imp(kind: &str, name: &str) -> Option<Fp> {
         ("ISteamFriends", "GetLargeFriendAvatar") => f!(avatar_large),
         ("ISteamUtils", "GetImageSize") => f!(image_size),
         ("ISteamUtils", "GetImageRGBA") => f!(image_rgba),
+        ("ISteamUtils", m) => crate::keyboard::imp(m),
         ("ISteamHTTP", m) => http_imp(m),
         ("ISteamUGC", m) => crate::ugc::imp(m),
         ("ISteamInventory", m) => crate::inventory::imp(m),

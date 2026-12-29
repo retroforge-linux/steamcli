@@ -54,6 +54,9 @@ pub async fn run(args: &GameRunArgs, library: Option<PathBuf>, out: Output) -> a
     let (mut host, calls) = Host::new(game, creds.steam_id, &creds.account_name, &runtime, &config)
         .context("cannot open the socket for the game")?;
     host.set_refresh_token(&creds.refresh_token);
+    if let Some(socket) = &args.text_input {
+        host.set_text_input(socket.clone());
+    }
 
     if !args.offline {
         match tokio::time::timeout(LOGON_TIMEOUT, logon()).await {
@@ -76,7 +79,9 @@ pub async fn run(args: &GameRunArgs, library: Option<PathBuf>, out: Output) -> a
 
     let (program, rest) = args.command.split_first().context("no command to run")?;
     let mut cmd = tokio::process::Command::new(program);
-    cmd.args(rest).env("STEAMINRUST_IPC", host.env_value());
+    cmd.args(rest)
+        .env("STEAMINRUST_IPC", host.env_value())
+        .env_remove("STEAMCLI_TEXT_INPUT");
     // The library's log of this run (what the game asked, what steamcli couldn't answer),
     // unless the caller gave one; the run before's kept beside it.
     let log = match std::env::var_os(gamehost::protocol::ENV_LOG) {
