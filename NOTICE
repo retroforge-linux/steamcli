@@ -14,3 +14,9 @@ The .proto files in crates/proto/protos come from
 https://github.com/SteamTracking/Protobufs, which carries no license of its
 own: they are Valve's Steam protocol definitions, extracted from the Steam
 client and used here for interoperability (as upstream SteamInRust does).
+
+crates/steamclient/src/tables_old.rs lists the method names and slot order of
+older Steamworks SDK interfaces, taken from the declarations in Proton's
+lsteamclient (https://github.com/ValveSoftware/Proton, whose lsteamclient
+folder carries Valve's Steamworks SDK license). Names and order only, no code,
+used here for interoperability.
