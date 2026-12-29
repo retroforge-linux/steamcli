@@ -1,5 +1,22 @@
 # Changelog
 
+## Unreleased
+
+- Games built on old Steamworks SDKs get the interfaces of their own SDK. 118
+  old versions had no slot list and borrowed a neighbour's, so a call could run
+  another method. Batman: Arkham Asylum closed at start, because its
+  `SteamClient011` answered nothing for the screenshots interface; past that,
+  looking up a leaderboard would have run `ResetAllStats`. The slots are the
+  ones Proton declares (SteamInRust fixed `SteamClient011` in ead145a). A method
+  whose arguments were different then answers 0.
+- `ISteamRemoteStorage::GetQuota` up to version 013 and
+  `ISteamUGC::GetQueryUGCStatistic` up to 008 write the 32-bit numbers those
+  versions have. They wrote 64 bits, over 4 bytes of the game's memory.
+- `ISteamInventory::SetProperty` and `ISteamUGC::GetQueryUGCKeyValueTag`: their
+  overloads are in a Linux caller's order, so each call runs its own one.
+- zbus 5.19.1, for RUSTSEC-2026-0724: a message with an unknown header field
+  could cut steamcli off from D-Bus.
+
 ## 0.1.12 — 2026-12-22
 
 - Installs, updates and `verify` use less CPU on ARM. Chunks and files are

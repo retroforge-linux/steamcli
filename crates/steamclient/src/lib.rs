@@ -65,6 +65,7 @@ mod state;
 mod tables;
 #[cfg_attr(not(all(target_arch = "x86", windows)), allow(dead_code))]
 mod tables32;
+mod tables_old;
 mod ugc;
 mod vt;
 mod win;

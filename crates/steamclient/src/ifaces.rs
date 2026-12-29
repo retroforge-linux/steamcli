@@ -1764,11 +1764,18 @@ extern "C" fn rs_name_and_size(_t: This, i: i32, size: *mut i32) -> *const c_cha
     put(size, s);
     g.intern(&name)
 }
-extern "C" fn rs_quota(_t: This, total: *mut u64, available: *mut u64) -> bool {
+extern "C" fn rs_quota(t: This, total: *mut u64, available: *mut u64) -> bool {
     let used: u64 = list_remote().iter().map(|(_, s)| *s as u64).sum();
     let quota = 1u64 << 30;
-    put(total, quota);
-    put(available, quota.saturating_sub(used));
+    let left = quota.saturating_sub(used);
+    // int32s up to version 013: a u64 would run over what the game keeps after them.
+    if crate::vt::version_of(t).is_some_and(|(_, n)| n < 14) {
+        put(total.cast(), quota as u32);
+        put(available.cast(), left as u32);
+    } else {
+        put(total, quota);
+        put(available, left);
+    }
     true
 }
 
@@ -1827,6 +1834,27 @@ mod tests {
         assert_eq!(a.len(), 152);
         assert_eq!(&a[9..16], b"ACH_WIN");
         assert_eq!(stats_stored(480, 1).len(), 16);
+    }
+
+    #[test]
+    fn quota_is_as_wide_as_the_version_has_it() {
+        const KEPT: u32 = 0xAAAA_AAAA;
+        let quota = |version: &str| {
+            let this = crate::vt::get(version);
+            let (mut total, mut left) = ([KEPT; 3], [KEPT; 3]);
+            assert!(rs_quota(
+                this,
+                total.as_mut_ptr().cast(),
+                left.as_mut_ptr().cast()
+            ));
+            assert_eq!((total[0], total[2], left[2]), (1 << 30, KEPT, KEPT));
+            (total[1], left[1])
+        };
+        for v in ["004", "012", "013"] {
+            let v = format!("STEAMREMOTESTORAGE_INTERFACE_VERSION{v}");
+            assert_eq!(quota(&v), (KEPT, KEPT), "{v}");
+        }
+        assert_eq!(quota("STEAMREMOTESTORAGE_INTERFACE_VERSION014"), (0, 0));
     }
 
     #[test]

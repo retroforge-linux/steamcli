@@ -396,13 +396,18 @@ extern "C" fn children(_t: This, h: u64, i: u32, out: *mut u64, max: u32) -> boo
     true
 }
 
-extern "C" fn statistic(_t: This, h: u64, i: u32, stat: i32, out: *mut u64) -> bool {
+extern "C" fn statistic(t: This, h: u64, i: u32, stat: i32, out: *mut u64) -> bool {
     let Some(v) =
         item_of(h, i).and_then(|it| it.stats.iter().find(|(s, _)| *s == stat).map(|(_, v)| *v))
     else {
         return false;
     };
-    put(out, v);
+    // A uint32 up to version 008.
+    if crate::vt::version_of(t).is_some_and(|(_, n)| n < 9) {
+        put(out.cast(), v.min(u32::MAX as u64) as u32);
+    } else {
+        put(out, v);
+    }
     true
 }
 

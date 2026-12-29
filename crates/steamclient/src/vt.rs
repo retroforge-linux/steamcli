@@ -1,7 +1,8 @@
 //! C++ interface objects: a pointer to a vtable of function pointers, laid
 //! out exactly like the MSVC-compiled Steamworks headers of each version.
 //!
-//! Layouts come from [`crate::tables`] (method names per slot). Each slot
+//! Layouts come from [`crate::tables`] and, for older SDKs,
+//! [`crate::tables_old`] (method names per slot). Each slot
 //! gets our implementation when there is one, otherwise a stub that returns
 //! zero (false / null / invalid handle), or for methods that return a struct
 //! (CSteamID…) a stub that zeroes the caller's return buffer.
@@ -12,55 +13,20 @@
 //! trampoline that copies the arguments, calls ours, and pops the exact
 //! number of bytes recorded in [`crate::tables32`].
 
-use crate::tables::LAYOUTS;
 use std::collections::HashMap;
 use std::ffi::c_void;
 use std::sync::{LazyLock, Mutex};
 
 pub type Fp = *const c_void;
 
-/// ISteamClient017 (SDK 1.37–1.41), from the SDK headers, used for the even
-/// older SteamClient014–016 the tables don't have. Only slot positions
-/// matter; getters are resolved by version.
-const CLIENT017: &[&str] = &[
-    "CreateSteamPipe",
-    "BReleaseSteamPipe",
-    "ConnectToGlobalUser",
-    "CreateLocalUser",
-    "ReleaseUser",
-    "GetISteamUser",
-    "GetISteamGameServer",
-    "SetLocalIPBinding",
-    "GetISteamFriends",
-    "GetISteamUtils",
-    "GetISteamMatchmaking",
-    "GetISteamMatchmakingServers",
-    "GetISteamGenericInterface",
-    "GetISteamUserStats",
-    "GetISteamGameServerStats",
-    "GetISteamApps",
-    "GetISteamNetworking",
-    "GetISteamRemoteStorage",
-    "GetISteamScreenshots",
-    "RunFrame",
-    "GetIPCCallCount",
-    "SetWarningMessageHook",
-    "BShutdownIfAllPipesClosed",
-    "GetISteamHTTP",
-    "GetISteamUnifiedMessages",
-    "GetISteamController",
-    "GetISteamUGC",
-    "GetISteamAppList",
-    "GetISteamMusic",
-    "GetISteamMusicRemote",
-    "GetISteamHTMLSurface",
-    "DEPRECATED_Set_SteamAPI_CPostAPIResultInProcess",
-    "DEPRECATED_Remove_SteamAPI_CPostAPIResultInProcess",
-    "Set_SteamAPI_CCheckCallbackRegisteredInProcess",
-    "GetISteamInventory",
-    "GetISteamVideo",
-    "GetISteamParentalSettings",
-];
+type Layout = (&'static str, &'static str, &'static [&'static str]);
+
+/// Every version with its own slot list: (version, interface name, methods).
+fn layouts() -> impl Iterator<Item = &'static Layout> {
+    crate::tables::LAYOUTS
+        .iter()
+        .chain(crate::tables_old::LAYOUTS)
+}
 
 /// ISteamController before its versions were numbered (SDK 1.31–1.33,
 /// 2014–15), from the SDK header. Braid's steam_api asks for it and gives
@@ -84,7 +50,7 @@ const APP_TICKET: &[&str] = &["GetAppOwnershipTicketData"];
 /// Interface name and slot list for a version string, falling back to the
 /// nearest known version of the same interface.
 pub fn layout(version: &str) -> Option<(&'static str, &'static [&'static str])> {
-    if let Some(&(_, kind, methods)) = LAYOUTS.iter().find(|(v, _, _)| *v == version) {
+    if let Some(&(_, kind, methods)) = layouts().find(|(v, _, _)| *v == version) {
         return Some((kind, methods));
     }
     if version == "STEAMCONTROLLER_INTERFACE_VERSION" {
@@ -94,13 +60,9 @@ pub fn layout(version: &str) -> Option<(&'static str, &'static [&'static str])> 
         return Some(("ISteamAppTicket", APP_TICKET));
     }
     let (prefix, num) = split_version(version);
-    if prefix == "SteamClient" && num <= 17 {
-        return Some(("ISteamClient", CLIENT017));
-    }
     // Same interface, other version: newest one not newer than asked, else
     // the oldest newer one. Steam mostly appends methods between versions.
-    let same: Vec<(u32, &'static str, &'static [&'static str])> = LAYOUTS
-        .iter()
+    let same: Vec<(u32, &'static str, &'static [&'static str])> = layouts()
         .filter(|(v, _, _)| split_version(v).0 == prefix)
         .map(|(v, k, m)| (split_version(v).1, *k, *m))
         .collect();
@@ -438,6 +400,7 @@ fn struct_return(kind: &str, name: &str) -> Option<usize> {
             "GetSteamID"
             | "GetAppOwner"
             | "GetFriendByIndex"
+            | "GetFriendByIndex_old"
             | "GetClanByIndex"
             | "GetFriendFromSourceByIndex"
             | "GetClanOwner"
@@ -461,28 +424,33 @@ fn struct_return(kind: &str, name: &str) -> Option<usize> {
 /// as MSVC's except that MSVC reverses overloads of one name, e.g.
 /// GetStat(float) before GetStat(int32), or ISteamUGC's
 /// CreateQueryAllUGCRequest(cursor) before CreateQueryAllUGCRequest(page).
-/// Swap those pairs back.
+/// Reverse each run of overloads back.
 #[cfg_attr(windows, allow(dead_code))]
 pub fn itanium_order(methods: &[&'static str]) -> Vec<&'static str> {
-    let overloads = |a: &str, b: &str| {
-        [("Float", "Int32"), ("Double", "Int64"), ("Cursor", "Page")]
-            .iter()
-            .any(|(x, y)| {
-                a.strip_suffix(x)
-                    .is_some_and(|base| b.strip_suffix(y) == Some(base))
-            })
-    };
     let mut v = methods.to_vec();
-    let mut i = 0;
-    while i + 1 < v.len() {
-        if overloads(v[i], v[i + 1]) {
-            v.swap(i, i + 1);
-            i += 2;
-        } else {
-            i += 1;
-        }
+    for run in v.chunk_by_mut(|a, b| overloaded(a) == overloaded(b)) {
+        run.reverse();
     }
     v
+}
+
+/// The C++ name behind a flat API name: overloads have one name there, and
+/// the flat API tells them apart by the type they take.
+fn overloaded(name: &str) -> &str {
+    let name = name.strip_suffix("_old").unwrap_or(name);
+    if name == "GetQueryFirstUGCKeyValueTag" {
+        return "GetQueryUGCKeyValueTag";
+    }
+    // ISteamGameStats names these itself: AddSessionAttributeInt, String, Float...
+    if name.starts_with("AddSessionAttribute") {
+        return name;
+    }
+    [
+        "Float", "Int32", "Double", "Int64", "Bool", "String", "Cursor", "Page",
+    ]
+    .iter()
+    .find_map(|ty| name.strip_suffix(ty))
+    .unwrap_or(name)
 }
 
 /// A CSteamID result off Windows: a struct, so i386 returns it through the hidden pointer the
@@ -596,6 +564,28 @@ mod tests {
                 "CreateQueryAllUGCRequestCursor"
             ]
         );
+        // Its two GetQueryUGCKeyValueTag, whose flat names differ in the middle.
+        let i = m
+            .iter()
+            .position(|n| *n == "GetQueryUGCKeyValueTag")
+            .unwrap();
+        assert_eq!(m[i + 1], "GetQueryFirstUGCKeyValueTag");
+        // Four overloads, all reversed.
+        let (_, m) = layout("STEAMINVENTORY_INTERFACE_V003").unwrap();
+        let m = itanium_order(m);
+        let i = m.iter().position(|n| *n == "SetPropertyString").unwrap();
+        assert_eq!(
+            &m[i..i + 4],
+            &[
+                "SetPropertyString",
+                "SetPropertyBool",
+                "SetPropertyInt64",
+                "SetPropertyFloat"
+            ]
+        );
+        // Methods the SDK itself names by type are no overloads.
+        let (_, m) = layout("SteamGameStats001").unwrap();
+        assert_eq!(itanium_order(m), m.to_vec());
         // Nothing else moves.
         let (_, u) = layout("SteamUser023").unwrap();
         assert_eq!(itanium_order(u), u.to_vec());
@@ -612,7 +602,7 @@ mod tests {
         // Unknown versions fall back to a neighbour of the same interface.
         assert_eq!(layout("SteamUser020").unwrap().1[2], "GetSteamID");
         assert_eq!(layout("SteamFriends015").unwrap().0, "ISteamFriends");
-        assert_eq!(layout("SteamClient017").unwrap().1.len(), CLIENT017.len());
+        assert_eq!(layout("SteamClient017").unwrap().1.len(), 37);
         // An interface steamcli doesn't know is a placeholder, not nothing (an old steam_api
         // gives up on SteamAPI_Init otherwise).
         #[cfg(not(all(target_arch = "x86", windows)))]
@@ -696,7 +686,7 @@ mod tests {
             "Find"
         );
         // Both bitnesses list the same methods in the same slots.
-        for (v, _, names) in LAYOUTS {
+        for (v, _, names) in crate::tables::LAYOUTS {
             if let Some((_, _, m32)) = crate::tables32::LAYOUTS32.iter().find(|(x, _, _)| x == v) {
                 assert_eq!(
                     names.to_vec(),
@@ -708,8 +698,38 @@ mod tests {
     }
 
     #[test]
+    fn old_sdks_have_their_own_slots() {
+        let at = |version: &str, slot: usize| itanium_order(layout(version).unwrap().1)[slot];
+        // Batman: Arkham Asylum (SDK 1.17). SteamAPI_Init asks SteamClient011 for the screenshots;
+        // with 017's slots it got RunFrame's 0 and the game closed.
+        assert_eq!(at("SteamClient011", 11), "GetISteamMasterServerUpdater");
+        assert_eq!(at("SteamClient011", 18), "GetISteamRemoteStorage");
+        assert_eq!(at("SteamClient011", 19), "GetISteamScreenshots");
+        assert_eq!(at("SteamClient011", 24), "GetISteamHTTP");
+        assert!(!get("SteamMasterServerUpdater001").is_null());
+        // Its other interfaces. 011's slots put ResetAllStats where 010 has FindLeaderboard.
+        let stats = "STEAMUSERSTATS_INTERFACE_VERSION010";
+        assert_eq!(at(stats, 19), "ResetAllStats");
+        assert_eq!(at(stats, 21), "FindLeaderboard");
+        assert_eq!(at("SteamFriends009", 10), "HasFriend");
+        assert_eq!(at("SteamMatchMaking008", 11), "GetLobbyByIndex");
+        assert_eq!(
+            at("STEAMREMOTESTORAGE_INTERFACE_VERSION004", 6),
+            "FileExists"
+        );
+        assert_eq!(at("STEAMHTTP_INTERFACE_VERSION001", 6), "DeferHTTPRequest");
+        // A version is in one table only, and a method with other arguments has no implementation.
+        for (v, kind, methods) in crate::tables_old::LAYOUTS {
+            assert_eq!(layouts().filter(|(x, _, _)| x == v).count(), 1, "{v}");
+            for m in methods.iter().filter(|m| m.ends_with("_old")) {
+                assert!(crate::ifaces::imp(kind, m).is_none(), "{v} {m}");
+            }
+        }
+    }
+
+    #[test]
     fn every_layout_slot_resolves() {
-        for (v, kind, methods) in LAYOUTS {
+        for (v, kind, methods) in layouts() {
             assert!(!methods.is_empty(), "{v}");
             for m in *methods {
                 let _ = crate::ifaces::imp(kind, m).unwrap_or_else(|| stub(kind, m));
