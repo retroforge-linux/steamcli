@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.1.14 — 2027-01-01
 
 - Linux games that use Steam Input get their controllers: `steamclient.so` reads
   them from `/dev/input`, with rumble, and applies the game's own layout for an
