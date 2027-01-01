@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.1.15 — 2027-01-01
 
 - An install or update that doesn't fit on the disk is refused before anything
   is downloaded or changed (error `no_space`, with the figures in `space`). It
