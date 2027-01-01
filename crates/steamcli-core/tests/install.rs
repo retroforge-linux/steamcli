@@ -230,6 +230,162 @@ async fn a_stopped_download_resumes() {
     assert!(resumed < FRESH_CHUNKS, "only the rest: {resumed}");
 }
 
+/// More than any disk has free: whatever still has to be written is refused.
+fn no_room() -> Options {
+    Options {
+        keep_free: u64::MAX,
+        ..Options::default()
+    }
+}
+
+impl Env {
+    /// Disk space a file of `len` bytes takes.
+    fn blocks(&self, len: usize) -> u64 {
+        let block = depot::space::disk(self.library.root()).unwrap().block;
+        (len as u64).div_ceil(block) * block
+    }
+
+    fn blocks_of(&self, files: &[(&str, Vec<u8>)]) -> u64 {
+        files.iter().map(|(_, data)| self.blocks(data.len())).sum()
+    }
+}
+
+/// The figures of an install refused for lack of space.
+fn refused(result: Result<Outcome, Error>) -> install::Space {
+    match result {
+        Err(Error::NoSpace(space)) => space,
+        other => panic!("not refused: {other:?}"),
+    }
+}
+
+#[tokio::test]
+async fn an_install_that_does_not_fit_is_refused_before_the_download() {
+    let env = env().await;
+
+    let space = refused(env.install(no_room()).await);
+
+    let whole = env.blocks_of(&content::game_v1()) + env.blocks_of(&content::dlc_files());
+    assert_eq!((space.needed, space.others), (whole, 0));
+    assert!(space.free > 0);
+    assert_eq!(env.cdn.chunk_requests(), 0);
+    assert!(env.library.app_state(GAME).unwrap().is_none(), "no record");
+    assert!(!env.library.common().exists(), "no folder");
+    // With room, the same install goes ahead.
+    env.install(Options::default()).await.unwrap();
+    env.assert_files(&content::game_v1());
+}
+
+#[tokio::test]
+async fn a_resumed_install_needs_room_for_the_rest_only() {
+    let env = env().await;
+    let whole = refused(env.install(no_room()).await).needed;
+    env.cdn.stall_after(4);
+    let progress = Arc::new(depot::Progress::default());
+    progress.concurrency.store(1, Ordering::Relaxed);
+    let first = env.install_with(Options::default(), progress.clone());
+    let stop = async {
+        for _ in 0..100 {
+            if env.cdn.chunk_requests() > 4 {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        progress.stop.store(true, Ordering::Relaxed);
+        env.cdn.release();
+    };
+    let (result, ()) = tokio::join!(first, stop);
+    assert!(matches!(result, Err(Error::Stopped)), "{result:?}");
+    // bin/game is complete, data/a.pak has its full length and 2 chunks of 3.
+    let part = env.game_dir().join("data/a.pak.steamcli-part");
+    assert_eq!(std::fs::metadata(&part).unwrap().len(), 9_000);
+    let chunks = env.cdn.chunk_requests();
+
+    let space = refused(env.install(no_room()).await);
+
+    let on_disk = env.blocks(10_000) + env.blocks(2 * fakecdn::CHUNK_SIZE);
+    assert_eq!(space.needed, whole - on_disk);
+    assert_eq!(env.cdn.chunk_requests(), chunks, "nothing downloaded");
+    assert!(part.exists(), "what was downloaded stays");
+    let listed = env.library.app_state(GAME).unwrap().unwrap();
+    assert!(!listed.complete, "still to be resumed");
+    env.install(Options::default()).await.unwrap();
+    env.assert_files(&content::game_v1());
+}
+
+#[tokio::test]
+async fn an_update_that_does_not_fit_leaves_the_game_as_it_was() {
+    let env = env().await;
+    env.install(Options::default()).await.unwrap();
+    let chunks = env.cdn.chunk_requests();
+    let before = snapshot(&env.game_dir());
+
+    let space = refused(
+        env.install(Options {
+            keep_free: u64::MAX,
+            ..beta()
+        })
+        .await,
+    );
+
+    // bin/game is written beside the old one, which then makes room for new.txt.
+    assert_eq!(space.needed, env.blocks(10_000));
+    assert_eq!(env.cdn.chunk_requests(), chunks, "nothing downloaded");
+    assert_eq!(snapshot(&env.game_dir()), before);
+    let state = env.library.app_state(GAME).unwrap().unwrap();
+    assert!(state.complete, "still installed");
+    assert_eq!((state.branch.as_str(), state.build_id), ("public", 1));
+}
+
+#[tokio::test]
+async fn nothing_to_write_always_fits() {
+    let env = env().await;
+    env.install(Options::default()).await.unwrap();
+
+    let verified = env
+        .install(Options {
+            verify: true,
+            ..no_room()
+        })
+        .await
+        .unwrap();
+
+    assert_eq!(verified.unchanged_files, verified.files);
+    assert!(env.install(no_room()).await.unwrap().up_to_date);
+}
+
+#[tokio::test]
+async fn another_running_download_keeps_its_space() {
+    let env = env().await;
+    let other = AppState {
+        app_id: 530,
+        name: "Other Game".into(),
+        install_dir: "Other Game".into(),
+        build_id: 0,
+        size_on_disk: 0,
+        last_updated: 0,
+        depots: vec![],
+        branch: "public".into(),
+        language: "english".into(),
+        os: "linux".into(),
+        complete: false,
+        disabled_dlc: vec![],
+        shared_depots: vec![],
+        install_scripts: Vec::new(),
+    };
+    let dir = env.library.common().join("Other Game");
+    std::fs::create_dir_all(&dir).unwrap();
+    install::acf::write(&env.library.app_manifest(530), &other, STEAM_ID).unwrap();
+    let part = std::fs::File::create(dir.join("big.pak.steamcli-part")).unwrap();
+    part.set_len(1 << 20).unwrap();
+
+    let paused = refused(env.install(no_room()).await);
+    let _running = env.library.lock(530).unwrap();
+    let running = refused(env.install(no_room()).await);
+
+    assert_eq!(paused.others, 0, "a paused one keeps nothing");
+    assert_eq!(running.others, 1 << 20);
+}
+
 #[tokio::test]
 async fn windows_version_on_request() {
     let env = env().await;
@@ -722,6 +878,31 @@ async fn other_apps_depots_go_where_steam_puts_them() {
     // An update of the redistributables keeps to what is installed.
     assert!(env.install_app(REDIST).await.unwrap().up_to_date);
     assert_eq!(env.cdn.chunk_requests(), chunks);
+}
+
+#[tokio::test]
+async fn shared_depots_are_refused_with_the_game() {
+    let env = env().await;
+
+    let space = refused(
+        install::install(
+            &env.session,
+            &env.library,
+            UBI,
+            &env.owned,
+            &no_room(),
+            Arc::default(),
+        )
+        .await,
+    );
+
+    let whole = env.blocks_of(&content::ubi_files())
+        + env.blocks_of(&content::launcher_files())
+        + env.blocks_of(&content::redist_files());
+    assert_eq!(space.needed, whole);
+    assert_eq!(env.cdn.chunk_requests(), 0);
+    assert!(env.library.installed().unwrap().is_empty());
+    env.install_app(UBI).await.unwrap();
 }
 
 #[tokio::test]

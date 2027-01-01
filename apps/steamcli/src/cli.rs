@@ -175,6 +175,21 @@ pub struct InstallArgs {
     /// Leave out the DLC you own, also from later updates (Steam's DisabledDLC).
     #[arg(long)]
     pub no_dlc: bool,
+    #[command(flatten)]
+    pub space: SpaceArgs,
+}
+
+#[derive(Debug, Args)]
+pub struct SpaceArgs {
+    /// Refuse a download that would leave less than this free on the disk.
+    /// One that doesn't fit at all is always refused.
+    #[arg(
+        long,
+        env = "STEAMCLI_KEEP_FREE",
+        value_name = "BYTES",
+        default_value_t = 0
+    )]
+    pub keep_free: u64,
 }
 
 #[derive(Debug, Args)]
@@ -189,6 +204,8 @@ pub struct UpdateArgs {
     /// changed, and a running install isn't waited for).
     #[arg(long)]
     pub check: bool,
+    #[command(flatten)]
+    pub space: SpaceArgs,
 }
 
 #[derive(Debug, Args)]

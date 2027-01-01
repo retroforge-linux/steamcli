@@ -8,7 +8,7 @@ use std::collections::HashSet;
 use std::fmt::Write as _;
 use std::path::PathBuf;
 use std::sync::Arc;
-use steamcli_core::install::{self, AppState, Library, Options, Outcome};
+use steamcli_core::install::{self, AppState, Library, Options, Outcome, Space};
 use steamcli_core::{Session, library};
 
 /// The library from `--library`, else steamcli's own.
@@ -74,6 +74,7 @@ pub async fn install(args: &InstallArgs, library: Library, out: Output) -> anyho
         language: args.language.clone(),
         dlc: !args.no_dlc,
         verify: false,
+        keep_free: args.space.keep_free,
     };
     // On a game already there, `install` changes its version: an update.
     let verb = match library.app_state(args.app_id)? {
@@ -112,6 +113,9 @@ struct Updated {
     outcome: Option<Outcome>,
     #[serde(skip_serializing_if = "Option::is_none")]
     error: Option<String>,
+    /// With an `error` for too little disk space.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    space: Option<Space>,
 }
 
 fn update_targets(args: &UpdateArgs, library: &Library) -> anyhow::Result<Vec<u32>> {
@@ -136,13 +140,21 @@ pub async fn update(args: &UpdateArgs, library: Library, out: Output) -> anyhow:
     }
     let interrupt = progress::Interrupt::listen(out.json);
     let online = online().await?;
+    let opts = Options {
+        keep_free: args.space.keep_free,
+        ..Options::default()
+    };
     let mut results = Vec::new();
     // Ctrl-C stops the whole run, not just this game.
     for id in ids.into_iter().take_while(|_| !interrupt.stopped()) {
-        let result = run_one(&online, &library, id, &Options::default(), &interrupt).await;
+        let result = run_one(&online, &library, id, &opts, &interrupt).await;
         results.push(Updated {
             app_id: id,
             error: result.as_ref().err().map(|e| format!("{e:#}")),
+            space: match &result {
+                Err(steamcli_core::Error::NoSpace(space)) => Some(space.clone()),
+                _ => None,
+            },
             outcome: result.ok(),
         });
     }
@@ -532,11 +544,13 @@ mod tests {
                     ..outcome()
                 }),
                 error: None,
+                space: None,
             },
             Updated {
                 app_id: 7,
                 outcome: None,
                 error: Some("boom".into()),
+                space: None,
             },
         ];
         assert_eq!(

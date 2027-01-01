@@ -59,6 +59,7 @@ The login is kept as a Steam refresh token, never the password:
 | `STEAMCLI_CONFIG_DIR` | where `credentials.json` (mode 0600) and `cell` (Steam's region for this computer, to pick nearby servers) go; default `$XDG_CONFIG_HOME/steamcli` |
 | `STEAMCLI_PROXY` | `http://host:port` proxy for the Steam connection (downloads use the usual `HTTPS_PROXY`) |
 | `STEAMCLI_LIBRARY` | library folder, same as `--library` |
+| `STEAMCLI_KEEP_FREE` | bytes an install or update must leave free on the disk, same as `--keep-free`; default 0 |
 
 Games go into a library laid out like Steam's (`steamapps/common/<game>`,
 `steamapps/appmanifest_<appid>.acf`), so Steam and Proton launchers can use
@@ -66,7 +67,9 @@ it. The default is steamcli's own, `$XDG_DATA_HOME/steamcli/library`;
 `--library PATH` (or `STEAMCLI_LIBRARY`) points at another one, such as
 `~/.local/share/Steam`. An install or update stopped by Ctrl-C (exit code 130),
 a crash or a lost connection continues where it left off when run again; an
-update downloads only the chunks that changed. A game keeps the OS, branch and
+update downloads only the chunks that changed. One that doesn't fit on the disk
+is refused before it downloads or changes anything; `--keep-free BYTES` asks for
+that much to stay free as well. A game keeps the OS, branch and
 language it was installed with until you pass `--os`, `--branch` or
 `--language` again. Not supported yet: password-protected branches,
 shared redistributables (`from_app` depots) and install scripts.
@@ -180,7 +183,7 @@ The last line is a `result` (exit code 0) or an `error` (exit code ≠ 0);
 | `type` | Fields | When |
 |---|---|---|
 | `result` | `command` (`install`, `apps list`, …), `data` | the command succeeded |
-| `error` | `code`, `message`, `exit` | the command failed |
+| `error` | `code`, `message`, `exit`, and `space` with `no_space` | the command failed |
 | `progress` | `app_id`, `name`, `phase`, `fraction`, `downloaded`, `download_total`, `written`, `write_total`, `bytes_per_sec` | every 0.5 s during install, update, verify |
 | `stopping` | | SIGINT received: downloads finish the chunks in flight |
 | `login` | `url` (the local page; absent with `--terminal`), `qr_url` and `qr_png` (while a QR code is offered), `status` | each change of what the login waits for |
@@ -205,6 +208,9 @@ write the account name, password and Steam Guard code as lines on stdin
 
 Error `code`s: `usage` (exit 2), `not_logged_in`, `login_rejected`,
 `cancelled` (exit 130), `stopped` (exit 130; resumable), `busy`,
+`no_space` (`space` has the bytes: `needed` beyond what is on disk already,
+`free`, `keep_free` as asked for, and `others`, what other downloads running in
+this library still have to write; `update` gives it with a game's `error`),
 `not_installed`, `unknown_app`, `no_content`, `os_change`, `no_branch`,
 `branch_password`, `no_content_servers`, `app_info_unreadable`,
 `download`, `network`, `auth`, `io`, `credential_store`, `no_home`,
@@ -216,6 +222,7 @@ prompts with `--json`), `update_failed`, `no_cloud`,
 `apps_unreadable`, `app_info_unavailable`, `bad_install_record`,
 `no_manifest_request_code`, `resume_not_saved`, `saved_login_ignored`,
 `cm_directory_unavailable`, `cm_url_override`, `bad_sync_record`,
+`free_space_unknown` (the download goes ahead),
 `cloud_quota_unavailable`, `cloud_scan_truncated` (more than 10,000 files
 match the save rules), `warning` (others).
 

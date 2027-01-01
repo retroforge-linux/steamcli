@@ -303,6 +303,53 @@ async fn json_install_streams_progress_then_result() {
 }
 
 #[tokio::test]
+async fn json_says_how_much_space_is_missing() {
+    let env = env().await;
+    let keep = (u64::MAX / 2).to_string();
+
+    let out = env
+        .run(&["install", "500", "--json", "--keep-free", &keep])
+        .await;
+
+    assert_eq!(out.status.code(), Some(1));
+    let error = last(&out.stdout, "error");
+    assert_eq!(error["code"], "no_space");
+    let message = error["message"].as_str().unwrap();
+    assert!(
+        message.starts_with("not enough disk space: 36.0 KiB needed"),
+        "{message}"
+    );
+    let space = &error["space"];
+    assert_eq!(space["needed"], 36 << 10);
+    assert_eq!(space["keep_free"], u64::MAX / 2);
+    assert_eq!(space["others"], 0);
+    assert!(space["free"].as_u64().unwrap() > 0);
+    assert_eq!(env.cdn.chunk_requests(), 0);
+
+    // An update, which takes what to keep free from the environment here.
+    env.ok(&["install", "500"]).await;
+    let acf = env.library.path().join("steamapps/appmanifest_500.acf");
+    let text = std::fs::read_to_string(&acf).unwrap();
+    std::fs::write(&acf, text.replace("5011", "5010")).unwrap();
+    std::fs::remove_file(env.game_dir().join("data/a.pak")).unwrap();
+    let mut update = env.command(&["update", "--all", "--json"]);
+    update.env("STEAMCLI_KEEP_FREE", &keep);
+    let out = tokio::task::spawn_blocking(move || update.output().unwrap())
+        .await
+        .unwrap();
+    assert_eq!(last(&out.stdout, "error")["code"], "update_failed");
+    let updated = &of_type(&out.stdout, "result")[0]["data"];
+    assert_eq!(updated[0]["app_id"], 500);
+    assert_eq!(updated[0]["space"]["needed"], 12 << 10);
+    assert!(
+        updated[0]["error"]
+            .as_str()
+            .unwrap()
+            .contains("not enough disk space")
+    );
+}
+
+#[tokio::test]
 async fn json_ctrl_c_events() {
     let env = env().await;
     env.cdn.stall_after(4);

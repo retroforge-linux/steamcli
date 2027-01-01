@@ -13,6 +13,7 @@
 use crate::cdn::Cdn;
 use crate::manifest::{Chunk, FileEntry, Manifest};
 use crate::resume::{self, FileState, Fingerprint, Record};
+use crate::space::{self, Growth};
 use crate::{Error, Result, chunk};
 use futures_util::StreamExt;
 use sha1::{Digest, Sha1};
@@ -97,6 +98,14 @@ pub struct Report {
     pub resumed_bytes: u64,
 }
 
+/// What tells two manifest names apart: neither case nor the slashes do.
+fn key_of(name: &str) -> String {
+    name.replace('\\', "/").to_lowercase()
+}
+
+/// What an unfinished file's name ends with.
+pub(crate) const PART: &str = ".steamcli-part";
+
 /// How often finished chunks are noted in the resume record.
 const SAVE_EVERY: Duration = Duration::from_secs(2);
 
@@ -128,7 +137,7 @@ fn sha1_file(path: &Path) -> Option<Vec<u8>> {
 
 fn part_path(p: &Path) -> PathBuf {
     let mut s = p.as_os_str().to_owned();
-    s.push(".steamcli-part");
+    s.push(PART);
     PathBuf::from(s)
 }
 
@@ -206,10 +215,7 @@ fn is_valid_segment(seg: &str) -> bool {
         return false;
     }
     let lower = seg.to_ascii_lowercase();
-    if lower.ends_with(".steamcli-part")
-        || lower == ".steamcli-resume"
-        || lower == ".steamcli-resume.tmp"
-    {
+    if lower.ends_with(PART) || lower == ".steamcli-resume" || lower == ".steamcli-resume.tmp" {
         return false;
     }
     let mut comps = Path::new(seg).components();
@@ -364,6 +370,27 @@ pub async fn install(
     jobs: Vec<DepotJob>,
     progress: Arc<Progress>,
 ) -> Result<Report> {
+    prepare(dir, jobs, &progress)?.run(cdn, progress).await
+}
+
+/// An install worked out against what is on disk, with nothing written yet.
+pub struct Prepared {
+    dir: PathBuf,
+    jobs: Vec<DepotJob>,
+    /// The files to write.
+    files: Vec<(PathBuf, String, FileEntry)>,
+    prints: Vec<Fingerprint>,
+    /// Chunks still to write, per file.
+    todo: Vec<usize>,
+    work: Vec<Work>,
+    record: Record,
+    report: Report,
+    growth: Growth,
+}
+
+/// Find out what installing `jobs` into `dir` takes: which files need work,
+/// and where each chunk comes from. Nothing is created or changed.
+pub fn prepare(dir: &Path, jobs: Vec<DepotJob>, progress: &Progress) -> Result<Prepared> {
     let mut report = Report::default();
     progress.set_phase(Phase::Checking);
     ensure_real_dir(dir)?;
@@ -372,8 +399,6 @@ pub async fn install(
             validate_rel_path(&f.name)?;
         }
     }
-    fs::create_dir_all(dir)?;
-    ensure_real_dir(dir)?;
     ensure_not_symlink(&Record::path(dir))?;
     ensure_not_symlink(&dir.join(".steamcli-resume.tmp"))?;
 
@@ -381,7 +406,6 @@ pub async fn install(
     // replacing a base file). Like Steam, the later depot's copy wins; the
     // earlier one is skipped, so the file is never written (and its
     // temporary file renamed) twice.
-    let key_of = |name: &str| name.replace('\\', "/").to_lowercase();
     let mut owner: HashMap<String, usize> = HashMap::new();
     for (i, job) in jobs.iter().enumerate() {
         for f in job.manifest.files.iter().filter(|f| !f.directory) {
@@ -394,12 +418,12 @@ pub async fn install(
     let saved = Record::load(dir);
     let mut record = Record::default();
 
-    // Plan: which files need work, and where each chunk comes from.
     let mut files: Vec<(PathBuf, String, FileEntry)> = Vec::new();
     let mut prints: Vec<Fingerprint> = Vec::new();
-    // Chunks still to write, per file.
     let mut todo: Vec<usize> = Vec::new();
     let mut work: Vec<Work> = Vec::new();
+    let mut growth = Growth::default();
+    let block = space::block_size(dir);
     for (job_index, job) in jobs.iter().enumerate() {
         let key = Arc::new(job.key.clone());
         let mut old_files: HashMap<String, &FileEntry> = HashMap::new();
@@ -431,12 +455,7 @@ pub async fn install(
         }
         for f in &job.manifest.files {
             let path = resolve_inside(dir, &f.name)?;
-            if f.directory {
-                fs::create_dir_all(&path)?;
-                ensure_real_dir(&path)?;
-                continue;
-            }
-            if f.link.is_some() || owner.get(&key_of(&f.name)) != Some(&job_index) {
+            if f.directory || f.link.is_some() || owner.get(&key_of(&f.name)) != Some(&job_index) {
                 continue;
             }
             progress.disk_total.fetch_add(f.size, Ordering::Relaxed);
@@ -504,12 +523,65 @@ pub async fn install(
                     reuse_from,
                 });
             }
+            growth.file(&path, &part_path(&path), f.size, block);
             files.push((path, f.name.clone(), f.clone()));
             prints.push(fp);
             todo.push(left);
         }
     }
+    Ok(Prepared {
+        dir: dir.to_path_buf(),
+        jobs,
+        files,
+        prints,
+        todo,
+        work,
+        record,
+        report,
+        growth,
+    })
+}
+
+impl Prepared {
+    /// Disk space this takes at its fullest, beyond what is used now.
+    pub fn space_needed(&self) -> u64 {
+        self.growth.peak()
+    }
+
+    /// The manifests being installed.
+    pub fn manifests(&self) -> impl Iterator<Item = &Manifest> {
+        self.jobs.iter().map(|j| &j.manifest)
+    }
+
+    /// Download and write it all.
+    pub async fn run(self, cdn: Arc<Cdn>, progress: Arc<Progress>) -> Result<Report> {
+        run(self, cdn, progress).await
+    }
+}
+
+async fn run(prepared: Prepared, cdn: Arc<Cdn>, progress: Arc<Progress>) -> Result<Report> {
+    let Prepared {
+        dir,
+        jobs,
+        files,
+        prints,
+        todo,
+        work,
+        mut record,
+        mut report,
+        growth: _,
+    } = prepared;
+    let dir = dir.as_path();
     progress.files_total.store(files.len(), Ordering::Relaxed);
+    fs::create_dir_all(dir)?;
+    ensure_real_dir(dir)?;
+    for f in jobs.iter().flat_map(|j| &j.manifest.files) {
+        if f.directory {
+            let path = resolve_inside(dir, &f.name)?;
+            fs::create_dir_all(&path)?;
+            ensure_real_dir(&path)?;
+        }
+    }
 
     // Pre-allocate partial files.
     for (path, rel, f) in &files {

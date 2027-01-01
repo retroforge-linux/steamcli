@@ -128,6 +128,7 @@ async fn stop_on_ctrl_c(mut sigint: Signal, stop: Arc<AtomicBool>, json: bool) {
                 code: "cancelled",
                 message: "quit before the chunks in flight were done".into(),
                 exit: 130,
+                space: None,
             });
         }
         std::process::exit(130);

@@ -3,6 +3,7 @@
 
 pub mod cloud;
 pub mod credentials;
+pub mod format;
 pub mod install;
 pub mod library;
 pub mod login;
@@ -63,6 +64,8 @@ pub enum Error {
     NoContentServers,
     #[error("another steamcli is already working on app {0}")]
     Busy(u32),
+    #[error("not enough disk space: {0}")]
+    NoSpace(install::Space),
     #[error("download stopped; run the same command again to continue where it left off")]
     Stopped,
     #[error("app {0} doesn't keep anything in Steam Cloud")]

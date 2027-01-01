@@ -1,5 +1,16 @@
 # Changelog
 
+## Unreleased
+
+- An install or update that doesn't fit on the disk is refused before anything
+  is downloaded or changed (error `no_space`, with the figures in `space`). It
+  used to run until the disk was full. What an interrupted download already
+  wrote is not counted again, an update counts the files it replaces one by
+  one, and other downloads running in the same library keep their space. A
+  refused update leaves the game installed as it was.
+- `install` and `update` take `--keep-free BYTES` (or `STEAMCLI_KEEP_FREE`): a
+  download that would leave less than that free is refused too.
+
 ## 0.1.14 — 2027-01-01
 
 - Linux games that use Steam Input get their controllers: `steamclient.so` reads

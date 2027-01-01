@@ -4,6 +4,7 @@
 //! - [`manifest`]: depot manifests (file lists with chunk maps).
 //! - [`chunk`]: decrypt + decompress chunks (VZip/LZMA, VZstd, zip).
 //! - [`install`]: install/update a set of depots into a folder.
+//! - [`space`]: free disk space, and what an install takes of it.
 //!
 //! Getting depot keys, manifest request codes and the server list needs a
 //! logged-in CM connection; that orchestration lives in the `client` crate.
@@ -14,9 +15,10 @@ pub mod crypto;
 pub mod install;
 pub mod manifest;
 pub mod resume;
+pub mod space;
 
 pub use cdn::{Cdn, Server};
-pub use install::{DepotJob, Phase, Progress, Report, install};
+pub use install::{DepotJob, Phase, Prepared, Progress, Report, install, prepare};
 pub use manifest::Manifest;
 
 #[derive(Debug, thiserror::Error)]

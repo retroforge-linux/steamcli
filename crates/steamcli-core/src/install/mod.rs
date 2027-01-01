@@ -13,10 +13,12 @@ pub mod layout;
 pub mod pick;
 mod plan;
 mod shared;
+mod space;
 
 pub use acf::{AppState, InstalledDepot};
 pub use check::{UpdateCheck, check_update, check_updates};
 pub use layout::Library;
+pub use space::Space;
 
 use crate::library::{self, AppInfo};
 use crate::{Error, Result, Session};
@@ -46,6 +48,8 @@ pub struct Options {
     pub dlc: bool,
     /// Check every file against the manifest and repair what's wrong.
     pub verify: bool,
+    /// Refuse a download that would leave less than this many bytes free.
+    pub keep_free: u64,
 }
 
 impl Default for Options {
@@ -56,6 +60,7 @@ impl Default for Options {
             language: None,
             dlc: true,
             verify: false,
+            keep_free: 0,
         }
     }
 }
@@ -82,7 +87,8 @@ pub struct Outcome {
 }
 
 /// Install or update `app_id` (verify too with `opts.verify`). `owned` is
-/// what the account owns (see [`library::owned_app_ids`]), for DLC.
+/// what the account owns (see [`library::owned_app_ids`]), for DLC. One that
+/// doesn't fit on the disk is refused before anything is changed.
 pub async fn install(
     session: &Session,
     library: &Library,
@@ -114,7 +120,34 @@ pub async fn install_app(
     let existing = library.app_state(app_id)?;
     let plan = plan::plan(app, existing.as_ref(), owned, opts)?;
     let mut cdn = None;
-    let shared = shared::install(
+    let mut job = Job {
+        session,
+        library,
+        app,
+        dir: library.app_dir(&plan.install_dir)?,
+        plan: &plan,
+        existing: existing.as_ref(),
+        shared: Vec::new(),
+    };
+    // The game's own depots and the shared ones are worked out first, to be
+    // refused together when they don't fit.
+    let fetched = if plan.todo.is_empty() {
+        Fetched::default()
+    } else {
+        let cdn = cdn_once(session, &mut cdn).await?;
+        job.fetch(&cdn, opts.verify).await?
+    };
+    let Fetched {
+        jobs,
+        skipped,
+        kept,
+    } = fetched;
+    let own = if jobs.is_empty() {
+        None
+    } else {
+        Some(depot::prepare(&job.dir, jobs, &progress)?)
+    };
+    let shared = shared::prepare(
         session,
         library,
         app,
@@ -125,15 +158,13 @@ pub async fn install_app(
         &progress,
     )
     .await?;
-    let job = Job {
-        session,
-        library,
-        app,
-        dir: library.app_dir(&plan.install_dir)?,
-        plan: &plan,
-        existing: existing.as_ref(),
-        shared: shared.depots,
-    };
+    let needed = own.as_ref().map_or(0, |p| p.space_needed()) + shared.space_needed();
+    let ours: Vec<u32> = shared.owners().chain([app_id]).collect();
+    space::check(library, &job.dir, needed, opts.keep_free, &ours)?;
+    let shared = shared
+        .run(session, library, app, &plan.os, &progress)
+        .await?;
+    job.shared = shared.depots;
     if plan.todo.is_empty() {
         // Only shared depots, if any, came down: they leave the progress open for the game's.
         progress.set_phase(depot::Phase::Done);
@@ -144,16 +175,19 @@ pub async fn install_app(
         }
         return Ok(out);
     }
-    let cdn = match cdn {
-        Some(cdn) => cdn,
-        None => cdn_for(session).await?,
-    };
-    let fetched = job.fetch(&cdn, opts.verify).await?;
-    if fetched.jobs.is_empty() {
+    let (Some(own), Some(cdn)) = (own, cdn) else {
         progress.set_phase(depot::Phase::Done);
-        return job.settle(fetched.kept, fetched.skipped);
+        return job.settle(kept, skipped);
+    };
+    job.transfer(cdn, own, kept, skipped, progress).await
+}
+
+/// [`cdn_for`] this session, looked up the first time it's needed.
+async fn cdn_once(session: &Session, cdn: &mut Option<Arc<depot::Cdn>>) -> Result<Arc<depot::Cdn>> {
+    if let Some(cdn) = cdn {
+        return Ok(cdn.clone());
     }
-    job.transfer(cdn, fetched, progress).await
+    Ok(cdn.insert(cdn_for(session).await?).clone())
 }
 
 /// Content servers for this session. Plain-http ones only when talking to a local test CM.
@@ -178,6 +212,7 @@ struct Job<'a> {
 }
 
 /// The transfer jobs, and what had to be left out.
+#[derive(Default)]
 struct Fetched {
     jobs: Vec<depot::DepotJob>,
     /// Depots the license doesn't include.
@@ -271,7 +306,9 @@ impl Job<'_> {
     async fn transfer(
         &self,
         cdn: Arc<depot::Cdn>,
-        fetched: Fetched,
+        prepared: depot::Prepared,
+        kept: Vec<InstalledDepot>,
+        skipped: Vec<u32>,
         progress: Arc<depot::Progress>,
     ) -> Result<Outcome> {
         if progress.stop.load(Ordering::Relaxed) {
@@ -279,8 +316,7 @@ impl Job<'_> {
         }
         let before = self.existing.map_or_else(Vec::new, |e| e.depots.clone());
         self.write(&self.state(before, false))?;
-        let manifests: Vec<depot::Manifest> =
-            fetched.jobs.iter().map(|j| j.manifest.clone()).collect();
+        let manifests: Vec<depot::Manifest> = prepared.manifests().cloned().collect();
         // The caller may have chosen how many downloads run at once.
         let _ = progress.concurrency.compare_exchange(
             0,
@@ -288,21 +324,15 @@ impl Job<'_> {
             Ordering::Relaxed,
             Ordering::Relaxed,
         );
-        let report = depot::install(cdn, &self.dir, fetched.jobs, progress)
-            .await
-            .map_err(|e| match e {
-                depot::Error::Stopped => Error::Stopped,
-                depot::Error::Cancelled => Error::Cancelled,
-                e => Error::Depot(e),
-            })?;
-        let state = self.finish(&manifests, fetched.kept)?;
+        let report = prepared.run(cdn, progress).await.map_err(download_error)?;
+        let state = self.finish(&manifests, kept)?;
         Ok(Outcome {
             files: report.files,
             unchanged_files: report.skipped,
             removed_files: report.removed,
             downloaded_bytes: report.downloaded_bytes,
             reused_bytes: report.reused_bytes,
-            skipped_depots: fetched.skipped,
+            skipped_depots: skipped,
             ..self.outcome(state.build_id)
         })
     }
@@ -378,6 +408,15 @@ impl Job<'_> {
             reused_bytes: 0,
             skipped_depots: Vec::new(),
         }
+    }
+}
+
+/// A download's error, as the install's.
+fn download_error(e: depot::Error) -> Error {
+    match e {
+        depot::Error::Stopped => Error::Stopped,
+        depot::Error::Cancelled => Error::Cancelled,
+        e => Error::Depot(e),
     }
 }
 

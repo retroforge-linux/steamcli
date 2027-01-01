@@ -26,6 +26,7 @@ use crate::library::{self, AppInfo, appinfo::Depot};
 use crate::{Error, Result, Session};
 use net::Connection;
 use std::collections::{BTreeMap, HashMap, HashSet};
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -116,7 +117,7 @@ async fn lock_waiting(library: &Library, app_id: u32) -> Result<AppLock> {
     }
 }
 
-/// What [`install`] did.
+/// What [`Prepared::run`] did.
 #[derive(Debug, Default)]
 pub(super) struct Done {
     /// Each shared depot of the game now installed, (depot, app), for its `SharedDepots`.
@@ -125,31 +126,52 @@ pub(super) struct Done {
     pub changed: bool,
 }
 
-/// Install `plan.shared` into the folder and record of each app they come from; the ones
-/// already there at the version wanted stay as they are (all checked with `verify`).
+/// The shared depots an install needs, worked out with nothing written yet.
+pub(super) struct Prepared<'a> {
+    /// Already installed at the version wanted: (depot, app).
+    there: Vec<(u32, u32)>,
+    work: Vec<Work<'a>>,
+}
+
+/// The depots to install of one app, which stays locked until they are in.
+struct Work<'a> {
+    _lock: AppLock,
+    owner: &'a AppInfo,
+    existing: Option<AppState>,
+    dir: PathBuf,
+    cdn: Arc<depot::Cdn>,
+    download: depot::Prepared,
+}
+
+/// Find out which of `plan.shared` need installing into the folder and record of the app they
+/// come from; the ones already there at the version wanted stay as they are (all checked with
+/// `verify`).
 #[allow(clippy::too_many_arguments)]
-pub(super) async fn install(
+pub(super) async fn prepare<'a>(
     session: &Session,
     library: &Library,
     game: &AppInfo,
-    owners: &HashMap<u32, AppInfo>,
+    owners: &'a HashMap<u32, AppInfo>,
     plan: &Plan<'_>,
     verify: bool,
     cdn: &mut Option<Arc<depot::Cdn>>,
-    progress: &Arc<depot::Progress>,
-) -> Result<Done> {
+    progress: &depot::Progress,
+) -> Result<Prepared<'a>> {
     let mut by_owner: BTreeMap<u32, Vec<&Picked>> = BTreeMap::new();
     for p in &plan.shared {
         if let Some(owner) = p.depot.from_app {
             by_owner.entry(owner).or_default().push(p);
         }
     }
-    let mut done = Done::default();
+    let mut out = Prepared {
+        there: Vec::new(),
+        work: Vec::new(),
+    };
     for (owner_id, picks) in by_owner {
         let Some(owner) = owners.get(&owner_id) else {
             continue;
         };
-        let _lock = lock_waiting(library, owner_id).await?;
+        let lock = lock_waiting(library, owner_id).await?;
         let existing = library.app_state(owner_id)?;
         let installed = |depot: u32| {
             existing
@@ -166,7 +188,7 @@ pub(super) async fn install(
                     || installed(p.depot.id).is_none_or(|d| d.manifest != p.manifest.gid)
             })
             .collect();
-        done.depots.extend(
+        out.there.extend(
             picks
                 .iter()
                 .filter(|p| !todo.iter().any(|t| t.depot.id == p.depot.id))
@@ -175,10 +197,7 @@ pub(super) async fn install(
         if todo.is_empty() {
             continue;
         }
-        if cdn.is_none() {
-            *cdn = Some(super::cdn_for(session).await?);
-        }
-        let cdn = cdn.clone().expect("set above");
+        let cdn = super::cdn_once(session, cdn).await?;
         let conn = session.connection();
         let mut jobs = Vec::new();
         for p in &todo {
@@ -209,31 +228,83 @@ pub(super) async fn install(
             continue;
         }
         let dir = library.app_dir(&folder(owner))?;
-        let before = existing
-            .as_ref()
-            .map_or_else(Vec::new, |e| e.depots.clone());
-        let os = existing
-            .as_ref()
-            .map_or_else(|| plan.os.clone(), |e| e.os.clone());
+        let download = depot::prepare(&dir, jobs, progress)?;
+        out.work.push(Work {
+            _lock: lock,
+            owner,
+            existing,
+            dir,
+            cdn,
+            download,
+        });
+    }
+    Ok(out)
+}
+
+impl Prepared<'_> {
+    /// Disk space they take, beyond what is used now.
+    pub fn space_needed(&self) -> u64 {
+        self.work.iter().map(|w| w.download.space_needed()).sum()
+    }
+
+    /// The apps locked until [`Prepared::run`] is done with them.
+    pub fn owners(&self) -> impl Iterator<Item = u32> {
+        self.work.iter().map(|w| w.owner.app_id)
+    }
+
+    /// Install them. `os`: the version of `game` they are for.
+    pub async fn run(
+        self,
+        session: &Session,
+        library: &Library,
+        game: &AppInfo,
+        os: &str,
+        progress: &Arc<depot::Progress>,
+    ) -> Result<Done> {
+        let mut done = Done {
+            depots: self.there,
+            changed: !self.work.is_empty(),
+        };
+        for work in self.work {
+            let owner = work.owner.app_id;
+            let installed = work.run(session, library, game, os, progress).await?;
+            done.depots.extend(installed.iter().map(|d| (*d, owner)));
+        }
+        done.depots.sort_unstable();
+        Ok(done)
+    }
+}
+
+impl Work<'_> {
+    /// Install one app's depots: their ids.
+    async fn run(
+        self,
+        session: &Session,
+        library: &Library,
+        game: &AppInfo,
+        os: &str,
+        progress: &Arc<depot::Progress>,
+    ) -> Result<Vec<u32>> {
+        let (owner, existing) = (self.owner, self.existing.as_ref());
+        let before = existing.map_or_else(Vec::new, |e| e.depots.clone());
+        let os = existing.map_or(os, |e| &e.os);
         let record = |depots: Vec<InstalledDepot>, complete: bool| {
-            owner_record(owner, existing.as_ref(), depots, &os, complete, library)
+            owner_record(owner, existing, depots, os, complete, library)
         };
         write(library, &record(before.clone(), false), session.steam_id)?;
-        let manifests: Vec<depot::Manifest> = jobs.iter().map(|j| j.manifest.clone()).collect();
+        let manifests: Vec<depot::Manifest> = self.download.manifests().cloned().collect();
         tracing::info!(
-            "app {}: {} shared depot(s) of app {owner_id} into {}",
+            "app {}: {} shared depot(s) of app {} into {}",
             game.app_id,
-            jobs.len(),
-            dir.display()
+            manifests.len(),
+            owner.app_id,
+            self.dir.display()
         );
-        depot::install(cdn, &dir, jobs, progress.clone())
+        self.download
+            .run(self.cdn, progress.clone())
             .await
-            .map_err(|e| match e {
-                depot::Error::Stopped => Error::Stopped,
-                depot::Error::Cancelled => Error::Cancelled,
-                e => Error::Depot(e),
-            })?;
-        // The game's own depots follow in the same progress: `depot::install` ended it as done,
+            .map_err(super::download_error)?;
+        // The game's own depots follow in the same progress: the download ended it as done,
         // which showed the game done at 100% and then its own download from the start.
         progress.set_phase(depot::Phase::Preparing);
         for m in &manifests {
@@ -259,12 +330,8 @@ pub(super) async fn install(
         }));
         depots.sort_by_key(|d| d.depot);
         write(library, &record(depots, true), session.steam_id)?;
-        done.depots
-            .extend(manifests.iter().map(|m| (m.depot, owner_id)));
-        done.changed = true;
+        Ok(manifests.iter().map(|m| m.depot).collect())
     }
-    done.depots.sort_unstable();
-    Ok(done)
 }
 
 /// The shared app's own record, with `depots`: what every game put there.

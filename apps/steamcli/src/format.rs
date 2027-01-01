@@ -1,25 +1,8 @@
 //! Human-readable sizes and dates for terminal output.
 
-const UNITS: [&str; 5] = ["B", "KiB", "MiB", "GiB", "TiB"];
-const SECONDS_PER_DAY: u64 = 86_400;
-/// The smallest value `{:.1}` prints as `1024.0`.
-const ROUNDS_UP: f64 = 1023.95;
+pub use steamcli_core::format::size;
 
-/// `1536` → `1.5 KiB`; bytes stay whole (`512 B`).
-pub fn size(bytes: u64) -> String {
-    let mut value = bytes as f64;
-    let mut unit = 0;
-    // Move up a unit before rounding would show "1024.0 KiB".
-    while value >= ROUNDS_UP && unit < UNITS.len() - 1 {
-        value /= 1024.0;
-        unit += 1;
-    }
-    if unit == 0 {
-        format!("{bytes} B")
-    } else {
-        format!("{value:.1} {}", UNITS[unit])
-    }
-}
+const SECONDS_PER_DAY: u64 = 86_400;
 
 /// `1 file`, `2 files`.
 pub fn files(n: impl Into<u64>) -> String {
@@ -103,16 +86,6 @@ mod tests {
         assert_eq!(clean("\u{2066}x\u{2069}\u{200f}"), "x");
         assert_eq!(clean("a\u{200b}\u{feff}\u{2028}\u{e0041}\u{061c}b"), "ab");
         assert_eq!(clean("Café 東京"), "Café 東京");
-    }
-
-    #[test]
-    fn sizes() {
-        assert_eq!(size(0), "0 B");
-        assert_eq!(size(1023), "1023 B");
-        assert_eq!(size(1536), "1.5 KiB");
-        assert_eq!(size(1024 * 1024 - 1), "1.0 MiB");
-        assert_eq!(size(5 * 1024 * 1024 * 1024), "5.0 GiB");
-        assert_eq!(size(u64::MAX), "16777216.0 TiB");
     }
 
     #[test]

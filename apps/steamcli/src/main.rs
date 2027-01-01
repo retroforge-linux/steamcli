@@ -84,6 +84,7 @@ fn report(e: &anyhow::Error, json: bool) -> i32 {
             code: events::error_code(e),
             message: format!("{e:#}"),
             exit,
+            space: events::space(e),
         });
     } else {
         // Messages may carry names from Steam or other computers.
@@ -101,6 +102,7 @@ fn usage_error(e: clap::Error) -> ! {
             code: "usage",
             message: e.to_string().trim().to_string(),
             exit: 2,
+            space: None,
         });
         std::process::exit(2);
     }
@@ -134,6 +136,7 @@ fn cancel_on_interrupt() {
                         code: "cancelled",
                         message: "interrupted".into(),
                         exit: 130,
+                        space: None,
                     });
                     std::process::exit(130);
                 }

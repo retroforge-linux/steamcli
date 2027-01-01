@@ -3,7 +3,7 @@
 //!
 //! - `result`: the command's outcome; `command`, `data`.
 //! - `error`: why it failed; `code` (stable, see [`error_code`]),
-//!   `message`, `exit` (the exit code).
+//!   `message`, `exit` (the exit code), and for `no_space` the figures.
 //! - `progress`: a download, about twice a second.
 //! - `stopping`: SIGINT received; downloads finish the chunks in flight.
 //! - `login`: the login page, the QR code (URL and PNG) and what Steam is
@@ -18,6 +18,7 @@ use std::fmt;
 use std::io::Write;
 use std::sync::atomic::{AtomicU8, Ordering};
 use steamcli_core::Error as Core;
+use steamcli_core::install::Space;
 use steamcli_core::login::Status;
 use tracing::field::{Field, Visit};
 use tracing_subscriber::layer::{Context, Layer};
@@ -33,6 +34,8 @@ pub enum Event<'a> {
         code: &'a str,
         message: String,
         exit: i32,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        space: Option<&'a Space>,
     },
     Progress(Progress<'a>),
     Stopping,
@@ -118,6 +121,7 @@ pub fn report_panics() {
                 code: "internal",
                 message: format!("steamcli crashed: {info}"),
                 exit: 101,
+                space: None,
             });
         }
         default(info);
@@ -176,11 +180,20 @@ fn core_code(e: &Core) -> &'static str {
         Core::BranchPassword(_) => "branch_password",
         Core::NoContentServers => "no_content_servers",
         Core::Busy(_) => "busy",
+        Core::NoSpace(_) => "no_space",
         Core::Stopped => "stopped",
         Core::NoCloud(_) => "no_cloud",
         Core::CloudConflict(_) => "cloud_conflict",
         Core::Cloud(_) => "cloud",
         Core::NoShaderAccess(_) => "no_shader_access",
+    }
+}
+
+/// The figures of a download refused for too little disk space.
+pub fn space(e: &anyhow::Error) -> Option<&Space> {
+    match e.downcast_ref::<Core>() {
+        Some(Core::NoSpace(space)) => Some(space),
+        _ => None,
     }
 }
 
@@ -248,6 +261,7 @@ mod tests {
             code: "busy",
             message: "m".into(),
             exit: 1,
+            space: None,
         };
         assert_eq!(
             line(&error),
@@ -276,6 +290,7 @@ mod tests {
             code: "c",
             message: String::new(),
             exit: 1,
+            space: None,
         };
         assert_eq!(next_stage(OPEN, &Event::Stopping), Some(OPEN));
         assert_eq!(next_stage(OPEN, &result), Some(RESULT));
