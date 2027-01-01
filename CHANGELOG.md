@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+- `install --os OS --replace` swaps an installed version for another OS's. The
+  one installed is removed only once the new one is known to exist, to be in the
+  account's license and to fit in its place, so a refused swap leaves the game
+  as it was. An uninstall followed by an install, the only way until now, lost
+  it. The branch, the language and the DLC left out stay as chosen.
+
 ## 0.1.15 — 2027-01-01
 
 - An install or update that doesn't fit on the disk is refused before anything

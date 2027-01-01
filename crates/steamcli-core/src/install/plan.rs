@@ -108,8 +108,27 @@ fn version(app: &AppInfo, existing: Option<&AppState>, opts: &Options) -> Result
     })
 }
 
+/// Whether `state` is a version for another OS than the one asked for.
+pub(super) fn is_other_os(state: &AppState, opts: &Options) -> bool {
+    opts.os.as_ref().is_some_and(|os| *os != state.os)
+}
+
+/// `old` with nothing installed any more: the branch, the language and the
+/// DLC left out stay as chosen.
+pub(super) fn emptied(old: &AppState) -> AppState {
+    AppState {
+        depots: Vec::new(),
+        shared_depots: Vec::new(),
+        install_scripts: Vec::new(),
+        build_id: 0,
+        size_on_disk: 0,
+        complete: false,
+        ..old.clone()
+    }
+}
+
 /// Switching an installed game to another OS's version would mix the two
-/// in one folder: that takes an uninstall first.
+/// in one folder: the installed one has to go first ([`Options::replace`]).
 fn os(app: &AppInfo, requested: Option<&str>, existing: Option<&AppState>) -> Result<String> {
     if let Some(os) = requested {
         if !pick::OSES.contains(&os) {

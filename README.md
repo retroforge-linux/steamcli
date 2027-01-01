@@ -32,6 +32,7 @@ steamcli apps list          # games, applications and demos you own (--all: ever
 steamcli apps info 440      # platforms, branches, depots, launch entries, Steam Cloud quota of any app
 steamcli install 440        # download and install (Linux version when there is one)
 steamcli install 440 --os windows --branch beta --language german --no-dlc
+steamcli install 440 --os linux --replace   # in place of its Windows version
 steamcli update 440         # or: steamcli update --all
 steamcli update --check --all   # which games have an update (downloads nothing)
 steamcli verify 440         # check every file, repair what's wrong
@@ -71,7 +72,9 @@ update downloads only the chunks that changed. One that doesn't fit on the disk
 is refused before it downloads or changes anything; `--keep-free BYTES` asks for
 that much to stay free as well. A game keeps the OS, branch and
 language it was installed with until you pass `--os`, `--branch` or
-`--language` again. Not supported yet: password-protected branches,
+`--language` again. Another `--os` also takes `--replace`: the version installed
+is removed, folder and all, but only once the new one is known to fit in its
+place. Not supported yet: password-protected branches,
 shared redistributables (`from_app` depots) and install scripts.
 
 `cloud sync` compares each save here and in the Cloud with how both were at
@@ -208,7 +211,8 @@ write the account name, password and Steam Guard code as lines on stdin
 
 Error `code`s: `usage` (exit 2), `not_logged_in`, `login_rejected`,
 `cancelled` (exit 130), `stopped` (exit 130; resumable), `busy`,
-`no_space` (`space` has the bytes: `needed` beyond what is on disk already,
+`no_space` (`space` has the bytes: `needed` beyond what is on disk already
+(with `--replace`, beyond what the version removed takes),
 `free`, `keep_free` as asked for, and `others`, what other downloads running in
 this library still have to write; `update` gives it with a game's `error`),
 `not_installed`, `unknown_app`, `no_content`, `os_change`, `no_branch`,

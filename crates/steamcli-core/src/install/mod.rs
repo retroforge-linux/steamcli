@@ -26,7 +26,7 @@ use layout::io_error;
 use pick::Picked;
 use plan::Plan;
 use serde::Serialize;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
@@ -50,6 +50,10 @@ pub struct Options {
     pub verify: bool,
     /// Refuse a download that would leave less than this many bytes free.
     pub keep_free: u64,
+    /// With `os`: a version for another OS that is installed is removed
+    /// first, once this one is known to fit in its place. Without this it's
+    /// an error.
+    pub replace: bool,
 }
 
 impl Default for Options {
@@ -61,6 +65,7 @@ impl Default for Options {
             dlc: true,
             verify: false,
             keep_free: 0,
+            replace: false,
         }
     }
 }
@@ -117,7 +122,12 @@ pub async fn install_app(
     // Depots of other apps: their manifests, and where the shared ones go.
     let owners = shared::owners(session, app).await;
     let app = &shared::with_owner_manifests(app, &owners);
-    let existing = library.app_state(app_id)?;
+    let (existing, replaced) = match library.app_state(app_id)? {
+        Some(old) if opts.replace && plan::is_other_os(&old, opts) => {
+            (Some(plan::emptied(&old)), Some(old))
+        }
+        state => (state, None),
+    };
     let plan = plan::plan(app, existing.as_ref(), owned, opts)?;
     let mut cdn = None;
     let mut job = Job {
@@ -137,6 +147,10 @@ pub async fn install_app(
         let cdn = cdn_once(session, &mut cdn).await?;
         job.fetch(&cdn, opts.verify).await?
     };
+    if let Some(old) = &replaced {
+        job.replace(old, &fetched.jobs, &owners, opts, &mut cdn, &progress)
+            .await?;
+    }
     let Fetched {
         jobs,
         skipped,
@@ -160,7 +174,9 @@ pub async fn install_app(
     .await?;
     let needed = own.as_ref().map_or(0, |p| p.space_needed()) + shared.space_needed();
     let ours: Vec<u32> = shared.owners().chain([app_id]).collect();
-    space::check(library, &job.dir, needed, opts.keep_free, &ours)?;
+    if replaced.is_none() {
+        space::check(library, &job.dir, needed, opts.keep_free, &ours)?;
+    } // else it was, before the old version went
     let shared = shared
         .run(session, library, app, &plan.os, &progress)
         .await?;
@@ -226,14 +242,70 @@ impl Job<'_> {
         self.existing?.depots.iter().find(|d| d.depot == depot)
     }
 
+    /// Remove `old`, the version for another OS, once `jobs` are known to
+    /// fit in its place. Until then nothing is changed.
+    async fn replace(
+        &self,
+        old: &AppState,
+        jobs: &[depot::DepotJob],
+        owners: &HashMap<u32, AppInfo>,
+        opts: &Options,
+        cdn: &mut Option<Arc<depot::Cdn>>,
+        progress: &depot::Progress,
+    ) -> Result<()> {
+        if jobs.is_empty() {
+            return Err(self.no_content());
+        }
+        refuse_used(self.library, old)?;
+        // Only for its size: worked out again once `old` is gone.
+        let shared = shared::prepare(
+            self.session,
+            self.library,
+            self.app,
+            owners,
+            self.plan,
+            opts.verify,
+            cdn,
+            &depot::Progress::default(),
+        )
+        .await?;
+        let needed = depot::space_from_scratch(&self.dir, jobs)
+            .saturating_add(shared.space_needed())
+            .saturating_sub(depot::space::used(&self.dir));
+        let ours: Vec<u32> = shared.owners().chain([self.app.app_id]).collect();
+        space::check(self.library, &self.dir, needed, opts.keep_free, &ours)?;
+        drop(shared);
+        if progress.stop.load(Ordering::Relaxed) {
+            return Err(Error::Stopped);
+        }
+        tracing::info!(
+            "app {}: removing its {} version for the {} one",
+            old.app_id,
+            old.os,
+            self.plan.os
+        );
+        remove_folder(self.library, old)?;
+        self.write(&self.state(Vec::new(), false))?;
+        forget_manifests(self.library, old);
+        let still = |depot: u32| self.plan.shared.iter().any(|p| p.depot.id == depot);
+        let mut gone = old.clone();
+        gone.shared_depots.retain(|(depot, _)| !still(*depot));
+        shared::release(self.library, &gone);
+        Ok(())
+    }
+
+    fn no_content(&self) -> Error {
+        Error::NoContent {
+            app: self.app.name.clone(),
+            os: self.plan.os.clone(),
+        }
+    }
+
     /// Nothing to download: keep the record in step with the version asked
     /// for (a branch with the same files, a new build id) and report.
     fn settle(&self, kept: Vec<InstalledDepot>, skipped: Vec<u32>) -> Result<Outcome> {
         let Some(existing) = self.existing.filter(|_| !kept.is_empty()) else {
-            return Err(Error::NoContent {
-                app: self.app.name.clone(),
-                os: self.plan.os.clone(),
-            });
+            return Err(self.no_content());
         };
         let state = self.state(kept, true);
         let unchanged = |s: &AppState| AppState {
@@ -461,19 +533,34 @@ pub fn uninstall(library: &Library, app_id: u32) -> Result<AppState> {
     let state = library
         .app_state(app_id)?
         .ok_or(Error::NotInstalled(app_id))?;
-    // The Steamworks redistributables and the like stay while games use them.
-    let users = shared::used_by(library, app_id)?;
-    if !users.is_empty() {
-        return Err(Error::Config(format!(
-            "{} is used by installed games ({}); it goes when the last of them is uninstalled",
-            state.name,
-            users
-                .iter()
-                .map(u32::to_string)
-                .collect::<Vec<_>>()
-                .join(", ")
-        )));
+    refuse_used(library, &state)?;
+    remove_folder(library, &state)?;
+    let acf = library.app_manifest(app_id);
+    std::fs::remove_file(&acf).map_err(|e| io_error(&acf, e))?;
+    forget_manifests(library, &state);
+    shared::release(library, &state);
+    Ok(state)
+}
+
+/// The Steamworks redistributables and the like stay while games use them.
+fn refuse_used(library: &Library, state: &AppState) -> Result<()> {
+    let users = shared::used_by(library, state.app_id)?;
+    if users.is_empty() {
+        return Ok(());
     }
+    Err(Error::Config(format!(
+        "{} is used by installed games ({}); it goes when the last of them is uninstalled",
+        state.name,
+        users
+            .iter()
+            .map(u32::to_string)
+            .collect::<Vec<_>>()
+            .join(", ")
+    )))
+}
+
+/// The game's folder, or the link to it.
+fn remove_folder(library: &Library, state: &AppState) -> Result<()> {
     let dir = library.app_entry(&state.install_dir)?;
     match std::fs::symlink_metadata(&dir) {
         Ok(m) if m.file_type().is_symlink() => std::fs::remove_file(&dir),
@@ -481,12 +568,11 @@ pub fn uninstall(library: &Library, app_id: u32) -> Result<AppState> {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
         Err(e) => Err(e),
     }
-    .map_err(|e| io_error(&dir, e))?;
-    let acf = library.app_manifest(app_id);
-    std::fs::remove_file(&acf).map_err(|e| io_error(&acf, e))?;
+    .map_err(|e| io_error(&dir, e))
+}
+
+fn forget_manifests(library: &Library, state: &AppState) {
     for d in &state.depots {
         library.forget_manifest(d.depot, d.manifest);
     }
-    shared::release(library, &state);
-    Ok(state)
 }

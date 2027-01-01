@@ -166,6 +166,10 @@ pub struct InstallArgs {
     /// when the game has one.
     #[arg(long, value_parser = ["linux", "windows", "macos"])]
     pub os: Option<String>,
+    /// When a version for another OS than --os is installed, remove it first,
+    /// once the new one is known to fit in its place. Default: an error.
+    #[arg(long, requires = "os")]
+    pub replace: bool,
     /// A beta branch (`apps info` lists them). Default: public.
     #[arg(long)]
     pub branch: Option<String>,

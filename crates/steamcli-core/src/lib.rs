@@ -50,7 +50,8 @@ pub enum Error {
     )]
     NoContent { app: String, os: String },
     #[error(
-        "the {installed} version is installed; `steamcli uninstall` it first to install the {requested} one"
+        "the {installed} version is installed; `steamcli uninstall` it first to install the {requested} one, \
+         or pass --replace"
     )]
     OsChange {
         installed: String,

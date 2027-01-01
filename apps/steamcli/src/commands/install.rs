@@ -75,6 +75,7 @@ pub async fn install(args: &InstallArgs, library: Library, out: Output) -> anyho
         dlc: !args.no_dlc,
         verify: false,
         keep_free: args.space.keep_free,
+        replace: args.replace,
     };
     // On a game already there, `install` changes its version: an update.
     let verb = match library.app_state(args.app_id)? {

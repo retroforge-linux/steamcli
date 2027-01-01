@@ -388,6 +388,31 @@ pub struct Prepared {
     growth: Growth,
 }
 
+/// A file can be in more than one depot (a language or platform depot
+/// replacing a base file). Like Steam, the later depot's copy wins; the
+/// earlier one is skipped, so the file is never written (and its
+/// temporary file renamed) twice.
+fn owners(jobs: &[DepotJob]) -> HashMap<String, usize> {
+    let mut owner = HashMap::new();
+    for (i, job) in jobs.iter().enumerate() {
+        for f in job.manifest.files.iter().filter(|f| !f.directory) {
+            owner.insert(key_of(&f.name), i);
+        }
+    }
+    owner
+}
+
+/// Disk space `jobs` take in `dir` once what is there now is gone.
+pub fn space_from_scratch(dir: &Path, jobs: &[DepotJob]) -> u64 {
+    let (owner, block) = (owners(jobs), space::block_size(dir));
+    jobs.iter()
+        .enumerate()
+        .flat_map(|(i, job)| job.manifest.files.iter().map(move |f| (i, f)))
+        .filter(|(i, f)| !f.directory && f.link.is_none() && owner.get(&key_of(&f.name)) == Some(i))
+        .map(|(_, f)| space::on_blocks(f.size, block))
+        .fold(0, u64::saturating_add)
+}
+
 /// Find out what installing `jobs` into `dir` takes: which files need work,
 /// and where each chunk comes from. Nothing is created or changed.
 pub fn prepare(dir: &Path, jobs: Vec<DepotJob>, progress: &Progress) -> Result<Prepared> {
@@ -402,16 +427,7 @@ pub fn prepare(dir: &Path, jobs: Vec<DepotJob>, progress: &Progress) -> Result<P
     ensure_not_symlink(&Record::path(dir))?;
     ensure_not_symlink(&dir.join(".steamcli-resume.tmp"))?;
 
-    // A file can be in more than one depot (a language or platform depot
-    // replacing a base file). Like Steam, the later depot's copy wins; the
-    // earlier one is skipped, so the file is never written (and its
-    // temporary file renamed) twice.
-    let mut owner: HashMap<String, usize> = HashMap::new();
-    for (i, job) in jobs.iter().enumerate() {
-        for f in job.manifest.files.iter().filter(|f| !f.directory) {
-            owner.insert(key_of(&f.name), i);
-        }
-    }
+    let owner = owners(&jobs);
 
     // What an earlier, interrupted attempt already finished. Only entries
     // that still match what's on disk are carried over.

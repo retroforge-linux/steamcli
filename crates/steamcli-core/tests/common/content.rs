@@ -92,6 +92,10 @@ pub fn redist_files() -> Vec<(&'static str, Vec<u8>)> {
     ]
 }
 
+pub fn mac_redist_files() -> Vec<(&'static str, Vec<u8>)> {
+    vec![("_CommonRedist/mac/setup.pkg", bytes(11, 400))]
+}
+
 /// Deterministic, non-repeating bytes.
 pub fn bytes(seed: u32, len: usize) -> Vec<u8> {
     let mut x = seed.wrapping_mul(2_654_435_761).wrapping_add(1);
@@ -147,6 +151,13 @@ pub fn publish(cdn: &FakeCdn) {
     cdn.publish(521, 5211, &KEY, REQUEST_CODE, &borrowed(&ubi_files()));
     cdn.publish(522, 5221, &KEY, REQUEST_CODE, &borrowed(&launcher_files()));
     cdn.publish(523, 5231, &KEY, REQUEST_CODE, &borrowed(&redist_files()));
+    cdn.publish(
+        524,
+        5241,
+        &KEY,
+        REQUEST_CODE,
+        &borrowed(&mac_redist_files()),
+    );
 }
 
 /// Content servers (the fake CDN), manifest request codes and depot keys.

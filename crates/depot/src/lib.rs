@@ -18,7 +18,9 @@ pub mod resume;
 pub mod space;
 
 pub use cdn::{Cdn, Server};
-pub use install::{DepotJob, Phase, Prepared, Progress, Report, install, prepare};
+pub use install::{
+    DepotJob, Phase, Prepared, Progress, Report, install, prepare, space_from_scratch,
+};
 pub use manifest::Manifest;
 
 #[derive(Debug, thiserror::Error)]

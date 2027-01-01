@@ -41,6 +41,11 @@ pub(crate) fn block_size(dir: &Path) -> u64 {
     disk(dir).map_or(BLOCK, |d| d.block)
 }
 
+/// What a file of `size` bytes takes.
+pub(crate) fn on_blocks(size: u64, block: u64) -> u64 {
+    size.div_ceil(block).saturating_mul(block)
+}
+
 /// Bytes `path` takes on disk; 0 when it isn't a file.
 fn on_disk(path: &Path) -> u64 {
     std::fs::symlink_metadata(path)
@@ -61,7 +66,7 @@ impl Growth {
     /// Next, `path` (`size` bytes) is written into `part`, which may hold
     /// some of it already, and then takes its place.
     pub(crate) fn file(&mut self, path: &Path, part: &Path, size: u64, block: u64) {
-        let full = size.div_ceil(block).saturating_mul(block);
+        let full = on_blocks(size, block);
         self.now += signed(full.saturating_sub(on_disk(part)));
         self.peak = self.peak.max(self.now);
         self.now -= signed(on_disk(path));
@@ -75,6 +80,20 @@ impl Growth {
 
 fn signed(bytes: u64) -> i64 {
     i64::try_from(bytes).unwrap_or(i64::MAX / 4)
+}
+
+/// Bytes the files in `dir` take on disk: what removing it frees.
+pub fn used(dir: &Path) -> u64 {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return 0;
+    };
+    entries
+        .flatten()
+        .map(|e| match e.file_type() {
+            Ok(kind) if kind.is_dir() => used(&e.path()),
+            _ => on_disk(&e.path()),
+        })
+        .sum()
 }
 
 /// What a download running in `dir` still has to write, by its unfinished
@@ -182,6 +201,9 @@ mod tests {
         sparse(&dir.join("done.bin"), b, 20, 20);
         assert_eq!(unwritten(&dir), 7 * b + 5 * b);
         assert_eq!(unwritten(&dir.join("nowhere")), 0);
+        // What it has written so far, and the finished file.
+        assert_eq!(used(&dir), 23 * b);
+        assert_eq!(used(&dir.join("nowhere")), 0);
         let _ = fs::remove_dir_all(&dir);
     }
 }

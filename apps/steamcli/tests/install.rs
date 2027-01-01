@@ -350,6 +350,31 @@ async fn json_says_how_much_space_is_missing() {
 }
 
 #[tokio::test]
+async fn another_os_takes_replace() {
+    let env = env().await;
+    env.ok(&["install", "500", "--os", "windows"]).await;
+    let keep = (u64::MAX / 2).to_string();
+
+    let plain = env
+        .run(&["install", "500", "--os", "linux", "--json"])
+        .await;
+    let linux = ["install", "500", "--os", "linux", "--replace", "--json"];
+    let full = env
+        .run(&[&linux[..], &["--keep-free", &keep]].concat())
+        .await;
+    assert!(env.game_dir().join("game.exe").exists());
+    let done = env.run(&linux).await;
+    let alone = env.run(&["install", "500", "--replace"]).await;
+
+    assert_eq!(last(&plain.stdout, "error")["code"], "os_change");
+    assert_eq!(last(&full.stdout, "error")["code"], "no_space");
+    assert_eq!(result(&done.stdout)["os"], "linux");
+    assert!(!env.game_dir().join("game.exe").exists());
+    env.assert_files(&content::game_v1());
+    assert_eq!(alone.status.code(), Some(2), "--replace needs --os");
+}
+
+#[tokio::test]
 async fn json_ctrl_c_events() {
     let env = env().await;
     env.cdn.stall_after(4);

@@ -548,6 +548,140 @@ async fn switching_os_needs_an_uninstall() {
     );
 }
 
+fn in_place_of_the_other(os: &str) -> Options {
+    Options {
+        replace: true,
+        ..on_os(os)
+    }
+}
+
+#[tokio::test]
+async fn a_replacement_that_does_not_fit_leaves_the_installed_version() {
+    let env = env().await;
+    env.install(on_os("windows")).await.unwrap();
+    let chunks = env.cdn.chunk_requests();
+    let before = snapshot(&env.game_dir());
+    let acf = std::fs::read(env.library.app_manifest(GAME)).unwrap();
+
+    let space = refused(
+        env.install(Options {
+            keep_free: u64::MAX,
+            ..in_place_of_the_other("linux")
+        })
+        .await,
+    );
+
+    // Both have the DLC: what the installed version takes is free once it's gone.
+    let (linux, windows) = (content::game_v1(), content::windows_files());
+    assert_eq!(
+        space.needed,
+        env.blocks_of(&linux) - env.blocks_of(&windows)
+    );
+    assert_eq!(env.cdn.chunk_requests(), chunks, "nothing downloaded");
+    assert_eq!(snapshot(&env.game_dir()), before);
+    let now = std::fs::read(env.library.app_manifest(GAME)).unwrap();
+    assert!(now == acf, "the record changed");
+    assert!(env.install(Options::default()).await.unwrap().up_to_date);
+}
+
+#[tokio::test]
+async fn a_replacement_takes_the_place_of_the_installed_version() {
+    let env = env().await;
+    env.install(Options {
+        dlc: false,
+        ..on_branch("staging")
+    })
+    .await
+    .unwrap();
+    std::fs::write(env.game_dir().join("mod.txt"), b"added by hand").unwrap();
+
+    // It's smaller, so there is room whatever has to stay free.
+    let out = env
+        .install(Options {
+            keep_free: u64::MAX,
+            ..in_place_of_the_other("windows")
+        })
+        .await
+        .unwrap();
+
+    assert_eq!((out.os.as_str(), out.build_id), ("windows", 4));
+    env.assert_files(&content::windows_files());
+    let files: Vec<PathBuf> = snapshot(&env.game_dir()).into_iter().map(|f| f.0).collect();
+    assert_eq!(files.len(), 1, "only the new version's: {files:?}");
+    let state = env.library.app_state(GAME).unwrap().unwrap();
+    assert!(state.complete);
+    assert_eq!(
+        (state.os.as_str(), state.branch.as_str()),
+        ("windows", "staging")
+    );
+    assert_eq!(state.disabled_dlc, vec![600], "still left out");
+    let depots: Vec<u32> = state.depots.iter().map(|d| d.depot).collect();
+    assert_eq!(depots, vec![502]);
+    assert!(env.library.cached_manifest(501, 5011).is_none());
+    // The same again replaces nothing.
+    let again = env.install(in_place_of_the_other("windows")).await.unwrap();
+    assert!(again.up_to_date);
+}
+
+#[tokio::test]
+async fn nothing_goes_for_a_version_that_can_not_be_installed() {
+    let env = env().await;
+    env.install(Options::default()).await.unwrap();
+    let before = snapshot(&env.game_dir());
+    let stopped = Arc::new(depot::Progress::default());
+    stopped.stop.store(true, Ordering::Relaxed);
+
+    // Without the DLC there is nothing for macOS.
+    let none = env
+        .install(Options {
+            dlc: false,
+            ..in_place_of_the_other("macos")
+        })
+        .await;
+    let stop = env
+        .install_with(in_place_of_the_other("windows"), stopped)
+        .await;
+
+    assert!(matches!(none, Err(Error::NoContent { .. })), "{none:?}");
+    assert!(matches!(stop, Err(Error::Stopped)), "{stop:?}");
+    assert_eq!(snapshot(&env.game_dir()), before);
+    let state = env.library.app_state(GAME).unwrap().unwrap();
+    assert!(state.complete && state.os == "linux");
+}
+
+#[tokio::test]
+async fn a_stopped_replacement_resumes_as_the_new_version() {
+    let env = env().await;
+    env.install(on_os("windows")).await.unwrap();
+    let chunks = env.cdn.chunk_requests();
+    env.cdn.stall_after(chunks + 4);
+    let progress = Arc::new(depot::Progress::default());
+    progress.concurrency.store(1, Ordering::Relaxed);
+    let first = env.install_with(in_place_of_the_other("linux"), progress.clone());
+    let stop = async {
+        for _ in 0..100 {
+            if env.cdn.chunk_requests() > chunks + 4 {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        progress.stop.store(true, Ordering::Relaxed);
+        env.cdn.release();
+    };
+    let (result, ()) = tokio::join!(first, stop);
+    assert!(matches!(result, Err(Error::Stopped)), "{result:?}");
+    assert!(!env.game_dir().join("game.exe").exists());
+    let listed = env.library.app_state(GAME).unwrap().unwrap();
+    assert!(!listed.complete && listed.os == "linux");
+
+    // `--replace` again, as a frontend that always passes it, keeps what was downloaded.
+    let out = env.install(in_place_of_the_other("linux")).await.unwrap();
+
+    assert!(out.unchanged_files > 0, "{out:?}");
+    env.assert_files(&content::game_v1());
+    env.assert_files(&content::dlc_files());
+}
+
 #[tokio::test]
 async fn an_unfinished_record_is_completed_and_checked() {
     let env = env().await;
@@ -903,6 +1037,41 @@ async fn shared_depots_are_refused_with_the_game() {
     assert_eq!(env.cdn.chunk_requests(), 0);
     assert!(env.library.installed().unwrap().is_empty());
     env.install_app(UBI).await.unwrap();
+}
+
+#[tokio::test]
+async fn a_replacement_keeps_the_shared_depots_it_uses_too() {
+    let env = env().await;
+    env.install_app(UBI).await.unwrap();
+    let replace = async |os, keep_free| {
+        let opts = Options {
+            keep_free,
+            ..in_place_of_the_other(os)
+        };
+        let (session, library) = (&env.session, &env.library);
+        install::install(session, library, UBI, &env.owned, &opts, Arc::default()).await
+    };
+    let shared = || env.library.app_state(UBI).unwrap().unwrap().shared_depots;
+    let mac_file = env.redist_dir().join(content::mac_redist_files()[0].0);
+
+    // Its own files are as large as the ones they replace; the shared depot comes on top.
+    let space = refused(replace("macos", u64::MAX).await);
+    assert_eq!(space.needed, env.blocks_of(&content::mac_redist_files()));
+    assert_eq!(shared(), vec![(523, REDIST)]);
+
+    replace("macos", 0).await.unwrap();
+    assert_eq!(shared(), vec![(523, REDIST), (524, REDIST)]);
+    assert!(mac_file.exists());
+
+    let codes = env.code_requests().len();
+    replace("linux", 0).await.unwrap();
+    assert_eq!(shared(), vec![(523, REDIST)]);
+    assert!(!mac_file.exists(), "only the macOS version used it");
+    for (name, data) in content::redist_files() {
+        assert!(std::fs::read(env.redist_dir().join(name)).unwrap() == data);
+    }
+    let asked = env.code_requests().split_off(codes);
+    assert!(asked.iter().all(|(depot, _)| *depot != 523), "{asked:?}");
 }
 
 #[tokio::test]
