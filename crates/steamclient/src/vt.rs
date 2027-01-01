@@ -414,7 +414,7 @@ fn struct_return(kind: &str, name: &str) -> Option<usize> {
         ) => 8,
         ("ISteamGameServer", "GetPublicIP") => 20,
         ("ISteamInput" | "ISteamController", "GetDigitalActionData") => 2,
-        ("ISteamInput" | "ISteamController", "GetAnalogActionData") => 16,
+        ("ISteamInput" | "ISteamController", "GetAnalogActionData") => 13,
         ("ISteamInput" | "ISteamController", "GetMotionData") => 40,
         _ => return None,
     })
@@ -471,7 +471,7 @@ fn stub(kind: &str, name: &str) -> Fp {
     match struct_return(kind, name) {
         Some(20) => zeros::<20> as Fp,
         Some(40) => zeros::<40> as Fp,
-        Some(16) => zeros::<16> as Fp,
+        Some(13) => zeros::<13> as Fp,
         Some(8) => zeros::<8> as Fp,
         Some(2) => zeros::<2> as Fp,
         _ => crate::missing::slot(kind, name, zero as Fp),
@@ -483,7 +483,7 @@ fn stub(kind: &str, name: &str) -> Fp {
     match struct_return(kind, name) {
         Some(2) => sret::<2> as Fp,
         Some(8) => sret::<8> as Fp,
-        Some(16) => sret::<16> as Fp,
+        Some(13) => sret::<13> as Fp,
         Some(20) => sret::<20> as Fp,
         Some(40) => sret::<40> as Fp,
         _ => zero as Fp,

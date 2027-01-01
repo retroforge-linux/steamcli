@@ -140,6 +140,13 @@ ones and the time played are kept in `<config>/offline/` and sent once a later
 run reaches Steam. The ownership tickets and CD keys Steam last gave are kept
 there too (owner-only files), for games that check them at every start.
 
+### Controllers
+
+A Linux game that uses Steam Input gets its pads from `steamclient.so`, which reads
+them from `/dev/input` (the player needs read access, and write access for rumble)
+and applies the game's own layout for an Xbox pad. Windows games under Proton use
+their own controller support; for them no pad is reported through Steam Input.
+
 ### Showing a keyboard (for frontends)
 
 A game can ask Steam for an on-screen keyboard. `game run --text-input SOCKET`

@@ -43,6 +43,8 @@ pub fn slot_of(version: &str, method: &str) -> Option<usize> {
     vt::layout(version)?.1.iter().position(|m| *m == method)
 }
 
+#[cfg(target_os = "linux")]
+mod evdev;
 mod extras;
 mod gameserver;
 mod gns;

@@ -42,7 +42,8 @@ pub fn imp(kind: &str, name: &str) -> Option<Fp> {
         ("ISteamInventory", m) => crate::inventory::imp(m),
         ("ISteamMatchmakingServers", m) => crate::servers::imp(m),
         ("ISteamScreenshots", m) => crate::screenshots::imp(m),
-        ("ISteamInput" | "ISteamController", m) => crate::input::imp(m),
+        ("ISteamInput", m) => crate::input::imp(m),
+        ("ISteamController", m) => crate::input::old_imp(m).or_else(|| crate::input::imp(m)),
         _ => None,
     }
 }

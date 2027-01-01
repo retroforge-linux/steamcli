@@ -1,5 +1,6 @@
 //! ISteamInput (and the older ISteamController): game actions from Xbox-style
-//! pads. The pads are read through XInput; which button does which action
+//! pads. The pads are read through XInput, on Linux from the kernel (evdev.rs,
+//! Linux games only: under Proton no pad is reported); which button does which action
 //! comes from the game's Steam Input bindings (a controller_mappings VDF:
 //! the player's configuration, the one the game ships, or the game's
 //! official one), which SteamInRust finds like Steam's client does.
@@ -61,6 +62,17 @@ pub fn imp(name: &str) -> Option<Fp> {
     }
 }
 
+/// What ISteamController does differently: its own numbers for the buttons.
+pub fn old_imp(name: &str) -> Option<Fp> {
+    Some(match name {
+        "GetDigitalActionOrigins" => old::digital_origins as Fp,
+        "GetAnalogActionOrigins" => old::analog_origins as Fp,
+        "GetStringForActionOrigin" => old::origin_name as Fp,
+        "GetActionOriginFromXboxOrigin" => old::from_xbox_origin as Fp,
+        _ => return None,
+    })
+}
+
 extern "C" fn yes() -> bool {
     true
 }
@@ -69,15 +81,15 @@ extern "C" fn yes() -> bool {
 
 #[repr(C)]
 #[derive(Clone, Copy, Default)]
-struct Pad {
-    packet: u32,
-    buttons: u16,
-    lt: u8,
-    rt: u8,
-    lx: i16,
-    ly: i16,
-    rx: i16,
-    ry: i16,
+pub(crate) struct Pad {
+    pub packet: u32,
+    pub buttons: u16,
+    pub lt: u8,
+    pub rt: u8,
+    pub lx: i16,
+    pub ly: i16,
+    pub rx: i16,
+    pub ry: i16,
 }
 
 type GetState = unsafe extern "system" fn(u32, *mut Pad) -> u32;
@@ -90,7 +102,7 @@ unsafe extern "system" {
     fn GetProcAddress(module: *mut c_void, name: *const u8) -> *mut c_void;
 }
 
-/// XInput is Windows-only: elsewhere no pads are read this way.
+/// XInput is Windows-only: Linux reads the pads itself (evdev.rs), macOS has none.
 #[cfg(not(windows))]
 static XINPUT: LazyLock<Option<(GetState, SetState)>> = LazyLock::new(|| None);
 
@@ -120,20 +132,20 @@ static XINPUT: LazyLock<Option<(GetState, SetState)>> = LazyLock::new(|| {
     None
 });
 
-const A: u16 = 0x1000;
-const B: u16 = 0x2000;
-const X: u16 = 0x4000;
-const Y: u16 = 0x8000;
-const UP: u16 = 0x0001;
-const DOWN: u16 = 0x0002;
-const LEFT: u16 = 0x0004;
-const RIGHT: u16 = 0x0008;
-const START: u16 = 0x0010;
-const BACK: u16 = 0x0020;
-const LS: u16 = 0x0040;
-const RS: u16 = 0x0080;
-const LB: u16 = 0x0100;
-const RB: u16 = 0x0200;
+pub(crate) const A: u16 = 0x1000;
+pub(crate) const B: u16 = 0x2000;
+pub(crate) const X: u16 = 0x4000;
+pub(crate) const Y: u16 = 0x8000;
+pub(crate) const UP: u16 = 0x0001;
+pub(crate) const DOWN: u16 = 0x0002;
+pub(crate) const LEFT: u16 = 0x0004;
+pub(crate) const RIGHT: u16 = 0x0008;
+pub(crate) const START: u16 = 0x0010;
+pub(crate) const BACK: u16 = 0x0020;
+pub(crate) const LS: u16 = 0x0040;
+pub(crate) const RS: u16 = 0x0080;
+pub(crate) const LB: u16 = 0x0100;
+pub(crate) const RB: u16 = 0x0200;
 
 // ---------------------------------------------------------------- bindings
 
@@ -143,9 +155,16 @@ struct Group {
     mode: String,
     /// (input name, actions bound to it).
     inputs: Vec<(String, Vec<String>)>,
+    /// (input name, how long it's held, actions of its long press).
+    long: Vec<(String, Duration, Vec<String>)>,
     /// Analog actions the whole group drives.
     analog: Vec<String>,
+    /// A mouse-like stick's speed, 1 = Steam's 100%.
+    sensitivity: f32,
 }
+
+/// Held this long is a long press where the layout gives no time.
+const LONG_PRESS: Duration = Duration::from_millis(500);
 
 #[derive(Default, Debug)]
 pub struct Bindings {
@@ -155,16 +174,19 @@ pub struct Bindings {
     layers: Vec<String>,
 }
 
-fn game_actions(input: &vdf::Obj) -> Vec<String> {
-    let mut out = Vec::new();
-    for (_, act) in input
+/// The actions of an input's activators: pressed, and held (with the time it takes).
+fn game_actions(input: &vdf::Obj) -> (Vec<String>, Option<(Duration, Vec<String>)>) {
+    let (mut press, mut long) = (Vec::new(), None);
+    for (kind, act) in input
         .obj("activators")
         .map(|a| a.iter().collect::<Vec<_>>())
         .unwrap_or_default()
     {
-        let Some(bindings) = act.as_obj().and_then(|a| a.obj("bindings")) else {
+        let Some(act) = act.as_obj() else { continue };
+        let Some(bindings) = act.obj("bindings") else {
             continue;
         };
+        let mut out = Vec::new();
         for (k, v) in bindings.iter() {
             let Some(b) = v.as_str().filter(|_| k == "binding") else {
                 continue;
@@ -176,8 +198,17 @@ fn game_actions(input: &vdf::Obj) -> Vec<String> {
                 }
             }
         }
+        if !kind.eq_ignore_ascii_case("Long_Press") {
+            press.append(&mut out);
+        } else if !out.is_empty() {
+            let time = act
+                .obj("settings")
+                .and_then(|s| s.u64("long_press_time"))
+                .map_or(LONG_PRESS, Duration::from_millis);
+            long = Some((time, out));
+        }
     }
-    out
+    (press, long)
 }
 
 impl Bindings {
@@ -192,14 +223,21 @@ impl Bindings {
                     let id = o.str("id").unwrap_or_default().to_string();
                     let mut g = Group {
                         mode: o.str("mode").unwrap_or_default().to_string(),
+                        sensitivity: o
+                            .obj("settings")
+                            .and_then(|s| s.u64("sensitivity"))
+                            .map_or(1.0, |percent| percent as f32 / 100.0),
                         ..Default::default()
                     };
                     if let Some(inputs) = o.obj("inputs") {
                         for (name, input) in inputs.iter() {
                             if let Some(input) = input.as_obj() {
-                                let acts = game_actions(input);
+                                let (acts, long) = game_actions(input);
                                 if !acts.is_empty() {
                                     g.inputs.push((name.to_string(), acts));
+                                }
+                                if let Some((time, acts)) = long {
+                                    g.long.push((name.to_string(), time, acts));
                                 }
                             }
                         }
@@ -282,9 +320,9 @@ fn pressed(p: &Pad, source: &str, mode: &str, input: &str) -> bool {
         ("switch", "button_menu") => b(BACK),
         ("switch", "left_bumper") => b(LB),
         ("switch", "right_bumper") => b(RB),
-        ("left_joystick", "click") => b(LS),
+        ("joystick" | "left_joystick", "click") => b(LS),
         ("right_joystick", "click") => b(RS),
-        ("left_joystick", i) if mode != "trigger" => dir(stick(p.lx, p.ly), i),
+        ("joystick" | "left_joystick", i) if mode != "trigger" => dir(stick(p.lx, p.ly), i),
         ("right_joystick", i) => dir(stick(p.rx, p.ry), i),
         ("left_trigger", "click") => p.lt > 216,
         ("right_trigger", "click") => p.rt > 216,
@@ -294,8 +332,38 @@ fn pressed(p: &Pad, source: &str, mode: &str, input: &str) -> bool {
     }
 }
 
-/// (EInputSourceMode, x, y) of a source driving an analog action.
-fn analog_value(p: &Pad, source: &str, mode: &str) -> (i32, f32, f32) {
+/// An input with a long press of its own: a short press counts when it's let go, for TAP (so that
+/// every action read in that frame sees it), a long one once it's been held.
+#[derive(Default)]
+struct Hold {
+    since: Option<Instant>,
+    tapped: Option<Instant>,
+}
+
+const TAP: Duration = Duration::from_millis(50);
+
+impl Hold {
+    /// (short press, long press) now.
+    fn update(&mut self, down: bool, time: Duration, now: Instant) -> (bool, bool) {
+        if down {
+            let since = *self.since.get_or_insert(now);
+            self.tapped = None;
+            return (false, now - since >= time);
+        }
+        if self.since.take().is_some_and(|since| now - since < time) {
+            self.tapped = Some(now);
+        }
+        (self.tapped.is_some_and(|t| now - t < TAP), false)
+    }
+}
+
+/// Mouse movement per second with the stick all the way over, at 100%.
+const MOUSE_SPEED: f32 = 330.0;
+const CAMERA_SPEED: f32 = 720.0;
+
+/// (EInputSourceMode, x, y) of a source driving an analog action; `dt` is the
+/// time in seconds since the action was last read, for the mouse-like modes.
+fn analog_value(p: &Pad, source: &str, g: &Group, dt: f32) -> (i32, f32, f32) {
     let dead = |(x, y): (f32, f32)| {
         let m = (x * x + y * y).sqrt();
         if m < 0.15 {
@@ -307,7 +375,7 @@ fn analog_value(p: &Pad, source: &str, mode: &str) -> (i32, f32, f32) {
     };
     let v = |x: i16, y: i16| dead((x as f32 / 32767.0, y as f32 / 32767.0));
     let (x, y) = match source {
-        "left_joystick" => v(p.lx, p.ly),
+        "joystick" | "left_joystick" => v(p.lx, p.ly),
         "right_joystick" => v(p.rx, p.ry),
         "left_trigger" => (p.lt as f32 / 255.0, 0.0),
         "right_trigger" => (p.rt as f32 / 255.0, 0.0),
@@ -317,10 +385,19 @@ fn analog_value(p: &Pad, source: &str, mode: &str) -> (i32, f32, f32) {
         ),
         _ => (0.0, 0.0),
     };
-    match mode {
+    let moved = |speed: f32| (x * speed * dt, -y * speed * dt);
+    match g.mode.as_str() {
         "trigger" => (10, x, 0.0),
-        // Mouse-like deltas, roughly what Steam's camera mode gives per frame.
-        "joystick_camera" => (8, x * 12.0, -y * 12.0),
+        // Movement like a mouse's, for the time since the last read.
+        "joystick_camera" => {
+            let (x, y) = moved(CAMERA_SPEED);
+            (8, x, y)
+        }
+        // For an absolute_mouse action, and the mode is the action's.
+        "joystick_mouse" => {
+            let (x, y) = moved(MOUSE_SPEED * g.sensitivity);
+            (4, x, y)
+        }
         "dpad" => (1, x, y),
         _ => (6, x, y),
     }
@@ -328,6 +405,11 @@ fn analog_value(p: &Pad, source: &str, mode: &str) -> (i32, f32, f32) {
 
 /// EInputActionOrigin for an Xbox One pad input (Steam Input's numbering).
 fn origin(source: &str, input: &str) -> i32 {
+    let source = if source == "joystick" {
+        "left_joystick"
+    } else {
+        source
+    };
     match (source, input) {
         ("button_diamond", "button_a") => 114,
         ("button_diamond", "button_b") => 115,
@@ -335,29 +417,29 @@ fn origin(source: &str, input: &str) -> i32 {
         ("button_diamond", "button_y") => 117,
         ("switch", "left_bumper") => 118,
         ("switch", "right_bumper") => 119,
-        ("switch", "button_escape") => 124,
-        ("switch", "button_menu") => 125,
-        ("left_trigger", "click") => 127,
-        ("left_trigger", _) => 126,
-        ("right_trigger", "click") => 129,
-        ("right_trigger", _) => 128,
-        ("left_joystick", "click") => 131,
-        ("left_joystick", "dpad_north") => 132,
-        ("left_joystick", "dpad_south") => 133,
-        ("left_joystick", "dpad_west") => 134,
-        ("left_joystick", "dpad_east") => 135,
-        ("left_joystick", _) => 130,
-        ("right_joystick", "click") => 137,
-        ("right_joystick", "dpad_north") => 138,
-        ("right_joystick", "dpad_south") => 139,
-        ("right_joystick", "dpad_west") => 140,
-        ("right_joystick", "dpad_east") => 141,
-        ("right_joystick", _) => 136,
-        ("dpad", "dpad_north") => 142,
-        ("dpad", "dpad_south") => 143,
-        ("dpad", "dpad_west") => 144,
-        ("dpad", "dpad_east") => 145,
-        ("dpad", _) => 146,
+        ("switch", "button_escape") => 120,
+        ("switch", "button_menu") => 121,
+        ("left_trigger", "click") => 123,
+        ("left_trigger", _) => 122,
+        ("right_trigger", "click") => 125,
+        ("right_trigger", _) => 124,
+        ("left_joystick", "click") => 127,
+        ("left_joystick", "dpad_north") => 128,
+        ("left_joystick", "dpad_south") => 129,
+        ("left_joystick", "dpad_west") => 130,
+        ("left_joystick", "dpad_east") => 131,
+        ("left_joystick", _) => 126,
+        ("right_joystick", "click") => 133,
+        ("right_joystick", "dpad_north") => 134,
+        ("right_joystick", "dpad_south") => 135,
+        ("right_joystick", "dpad_west") => 136,
+        ("right_joystick", "dpad_east") => 137,
+        ("right_joystick", _) => 132,
+        ("dpad", "dpad_north") => 138,
+        ("dpad", "dpad_south") => 139,
+        ("dpad", "dpad_west") => 140,
+        ("dpad", "dpad_east") => 141,
+        ("dpad", _) => 142,
         _ => 0,
     }
 }
@@ -370,22 +452,22 @@ fn origin_text(o: i32) -> &'static str {
         117 => "Y Button",
         118 => "Left Bumper",
         119 => "Right Bumper",
-        124 => "Menu Button",
-        125 => "View Button",
-        126 => "Left Trigger",
-        127 => "Left Trigger Click",
-        128 => "Right Trigger",
-        129 => "Right Trigger Click",
-        130 => "Left Stick",
-        131 => "Left Stick Click",
-        136 => "Right Stick",
-        137 => "Right Stick Click",
-        142 => "D-Pad Up",
-        143 => "D-Pad Down",
-        144 => "D-Pad Left",
-        145 => "D-Pad Right",
-        146 => "D-Pad",
-        132..=135 | 138..=141 => "Stick Direction",
+        120 => "Menu Button",
+        121 => "View Button",
+        122 => "Left Trigger",
+        123 => "Left Trigger Click",
+        124 => "Right Trigger",
+        125 => "Right Trigger Click",
+        126 => "Left Stick",
+        127 => "Left Stick Click",
+        132 => "Right Stick",
+        133 => "Right Stick Click",
+        138 => "D-Pad Up",
+        139 => "D-Pad Down",
+        140 => "D-Pad Left",
+        141 => "D-Pad Right",
+        142 => "D-Pad",
+        128..=131 | 134..=137 => "Stick Direction",
         _ => "",
     }
 }
@@ -404,6 +486,30 @@ struct Input {
     pads: [Option<Pad>; 4],
     polled: Option<Instant>,
     scanned: Option<Instant>,
+    /// Inputs with a long press, by controller, source and input.
+    holds: HashMap<(u64, String, String), Hold>,
+    /// Per controller and analog action: when it was read, and the time since the read before.
+    read: HashMap<(u64, u64), (Instant, f32)>,
+    #[cfg(target_os = "linux")]
+    linux: crate::evdev::Pads,
+}
+
+impl Input {
+    /// Seconds since this action was last read. Reads within 2 ms are the same frame's and get
+    /// the same answer; after a pause (the game was in a menu) the stick starts from nothing.
+    fn since_read(&mut self, handle: u64, action: u64, now: Instant) -> f32 {
+        let e = self.read.entry((handle, action)).or_insert((now, 0.0));
+        let gone = now - e.0;
+        if gone >= Duration::from_millis(2) {
+            let dt = if gone < Duration::from_millis(250) {
+                gone.as_secs_f32()
+            } else {
+                0.0
+            };
+            *e = (now, dt);
+        }
+        e.1
+    }
 }
 
 static I: LazyLock<Mutex<Input>> = LazyLock::new(|| Mutex::new(Input::default()));
@@ -456,13 +562,30 @@ fn poll(s: &mut Input) {
         return;
     }
     s.polled = Some(Instant::now());
+    #[cfg(target_os = "linux")]
+    if crate::evdev::under_wine() {
+        return;
+    }
+    #[cfg(not(target_os = "linux"))]
     let Some((get, _)) = *XINPUT else { return };
     let rescan = s
         .scanned
         .is_none_or(|t| t.elapsed() > Duration::from_secs(1));
     if rescan {
         s.scanned = Some(Instant::now());
+        #[cfg(target_os = "linux")]
+        s.linux.scan();
     }
+    #[cfg(target_os = "linux")]
+    for i in 0..crate::evdev::SLOTS {
+        let had = s.pads[i].is_some();
+        s.pads[i] = s.linux.read(i);
+        if had && s.pads[i].is_none() {
+            // A virtual pad made anew: look for it at once.
+            s.scanned = None;
+        }
+    }
+    #[cfg(not(target_os = "linux"))]
     for i in 0..4 {
         if s.pads[i].is_none() && !rescan {
             continue;
@@ -612,12 +735,31 @@ extern "C" fn digital_data(_t: This, ret: *mut u8, handle: u64, action: u64) -> 
         .unwrap_or_default();
     let (mut state, mut active) = (false, false);
     if let Some((pad, set, layers)) = context(&mut s, handle) {
-        if let Some(b) = s.bindings.as_ref() {
+        let Input {
+            bindings, holds, ..
+        } = &mut *s;
+        let now = Instant::now();
+        let mut hold = |source: &str, g: &Group, input: &str, time: Duration| {
+            holds
+                .entry((handle, source.to_string(), input.to_string()))
+                .or_default()
+                .update(pressed(&pad, source, &g.mode, input), time, now)
+        };
+        if let Some(b) = bindings.as_ref() {
             for (source, g) in b.active(&set, &layers) {
                 for (input, acts) in &g.inputs {
                     if acts.contains(&name) {
                         active = true;
-                        state |= pressed(&pad, source, &g.mode, input);
+                        state |= match g.long.iter().find(|(i, ..)| i == input) {
+                            Some((_, time, _)) => hold(source, g, input, *time).0,
+                            None => pressed(&pad, source, &g.mode, input),
+                        };
+                    }
+                }
+                for (input, time, acts) in &g.long {
+                    if acts.contains(&name) {
+                        active = true;
+                        state |= hold(source, g, input, *time).1;
                     }
                 }
             }
@@ -629,7 +771,9 @@ extern "C" fn digital_data(_t: This, ret: *mut u8, handle: u64, action: u64) -> 
     ret
 }
 
-/// InputAnalogActionData_t: eMode, x, y, bActive.
+/// InputAnalogActionData_t: eMode, x, y, bActive, with no padding behind them.
+const ANALOG_DATA: usize = 13;
+
 extern "C" fn analog_data(_t: This, ret: *mut u8, handle: u64, action: u64) -> *mut u8 {
     let mut s = st();
     let name = s
@@ -637,15 +781,16 @@ extern "C" fn analog_data(_t: This, ret: *mut u8, handle: u64, action: u64) -> *
         .get(action.saturating_sub(1) as usize)
         .cloned()
         .unwrap_or_default();
-    let mut b = Bytes::new(16);
+    let mut b = Bytes::new(ANALOG_DATA);
     if let Some((pad, set, layers)) = context(&mut s, handle) {
+        let dt = s.since_read(handle, action, Instant::now());
         if let Some(bind) = s.bindings.as_ref() {
             // The strongest source wins when several drive the action.
             let best = bind
                 .active(&set, &layers)
                 .into_iter()
                 .filter(|(_, g)| g.analog.contains(&name))
-                .map(|(src, g)| analog_value(&pad, src, &g.mode))
+                .map(|(src, g)| analog_value(&pad, src, g, dt))
                 .max_by(|a, b| (a.1.abs() + a.2.abs()).total_cmp(&(b.1.abs() + b.2.abs())));
             if let Some((mode, x, y)) = best {
                 b.i32(0, mode)
@@ -656,7 +801,7 @@ extern "C" fn analog_data(_t: This, ret: *mut u8, handle: u64, action: u64) -> *
         }
     }
     if !ret.is_null() {
-        unsafe { ret.copy_from_nonoverlapping(b.0.as_ptr(), 16) };
+        unsafe { ret.copy_from_nonoverlapping(b.0.as_ptr(), ANALOG_DATA) };
     }
     ret
 }
@@ -680,6 +825,8 @@ fn origins(set: u64, action: u64, analog: bool, out: *mut i32) -> i32 {
             list.extend(
                 g.inputs
                     .iter()
+                    .map(|(i, a)| (i, a))
+                    .chain(g.long.iter().map(|(i, _, a)| (i, a)))
                     .filter(|(_, a)| a.contains(name))
                     .map(|(i, _)| origin(source, i)),
             );
@@ -718,15 +865,20 @@ extern "C" fn origin_name(_t: This, o: i32) -> *const c_char {
 }
 
 extern "C" fn vibrate(_t: This, handle: u64, left: u16, right: u16) {
+    #[cfg(not(target_os = "linux"))]
     let Some((_, set)) = *XINPUT else { return };
-    let mut v = [left, right];
     let slots: Vec<u32> = if handle == ALL {
         (0..4).collect()
     } else {
         vec![handle.saturating_sub(1) as u32]
     };
     for i in slots {
-        unsafe { set(i, &mut v) };
+        #[cfg(target_os = "linux")]
+        st().linux.rumble(i as usize, left, right);
+        #[cfg(not(target_os = "linux"))]
+        unsafe {
+            set(i, &mut [left, right])
+        };
     }
 }
 
@@ -758,13 +910,51 @@ extern "C" fn index_of(_t: This, handle: u64) -> i32 {
     }
 }
 
-/// EXboxOrigin → EInputActionOrigin (A, B, X, Y, LB, RB, Menu, View, LT pull/click, RT…).
+/// EXboxOrigin → EInputActionOrigin: the same 28 inputs in the same order.
 extern "C" fn from_xbox_origin(_t: This, _handle: u64, x: i32) -> i32 {
-    const MAP: [i32; 33] = [
-        114, 115, 116, 117, 118, 119, 124, 125, 126, 127, 128, 129, 130, 131, 132, 133, 134, 135,
-        136, 137, 138, 139, 140, 141, 142, 143, 144, 145, 0, 0, 0, 0, 0,
-    ];
-    MAP.get(x.max(0) as usize).copied().unwrap_or(0)
+    if (0..28).contains(&x) { 114 + x } else { 0 }
+}
+
+/// EControllerActionOrigin: an Xbox One pad's 28 inputs start at 92 there, 114 in
+/// EInputActionOrigin. The whole D-pad came later and has no number in the older SDKs.
+mod old {
+    use super::This;
+    use std::ffi::c_char;
+
+    const SHIFT: i32 = 114 - 92;
+
+    pub(super) fn number(o: i32) -> i32 {
+        if (114..142).contains(&o) {
+            o - SHIFT
+        } else {
+            0
+        }
+    }
+
+    fn shift(n: i32, out: *mut i32) -> i32 {
+        if !out.is_null() {
+            for i in 0..n as usize {
+                unsafe { *out.add(i) = number(*out.add(i)) };
+            }
+        }
+        n
+    }
+
+    pub extern "C" fn digital_origins(t: This, h: u64, set: u64, a: u64, out: *mut i32) -> i32 {
+        shift(super::digital_origins(t, h, set, a, out), out)
+    }
+
+    pub extern "C" fn analog_origins(t: This, h: u64, set: u64, a: u64, out: *mut i32) -> i32 {
+        shift(super::analog_origins(t, h, set, a, out), out)
+    }
+
+    pub extern "C" fn origin_name(t: This, o: i32) -> *const c_char {
+        super::origin_name(t, o + SHIFT)
+    }
+
+    pub extern "C" fn from_xbox_origin(t: This, h: u64, x: i32) -> i32 {
+        number(super::from_xbox_origin(t, h, x))
+    }
 }
 
 extern "C" fn translate_origin(_t: This, _kind: i32, o: i32) -> i32 {
@@ -788,8 +978,12 @@ mod ret {
         super::digital_data(t, v.0.as_mut_ptr(), handle, action);
         v
     }
-    pub extern "C" fn analog_data(t: This, handle: u64, action: u64) -> Small<16> {
-        let mut v = Small([0; 16]);
+    pub extern "C" fn analog_data(
+        t: This,
+        handle: u64,
+        action: u64,
+    ) -> Small<{ super::ANALOG_DATA }> {
+        let mut v = Small([0; super::ANALOG_DATA]);
         super::analog_data(t, v.0.as_mut_ptr(), handle, action);
         v
     }
@@ -839,7 +1033,7 @@ mod tests {
         let (mode, x, _) = act
             .iter()
             .find(|(_, g)| g.analog.contains(&"Move".to_string()))
-            .map(|(s, g)| analog_value(&pad, s, &g.mode))
+            .map(|(s, g)| analog_value(&pad, s, g, 0.01))
             .unwrap();
         assert_eq!(mode, 6);
         assert!(x > 0.99);
@@ -851,6 +1045,147 @@ mod tests {
                     .iter()
                     .any(|(_, a)| a.contains(&"select".to_string()))
         }));
-        assert_eq!(origin("right_trigger", "click"), 129);
+        assert_eq!(origin("right_trigger", "click"), 125);
+    }
+
+    /// Steam's own names and forms, from Half-Life 2's layout: the left stick is "joystick", the
+    /// camera a stick that moves like a mouse, and one bumper has a press and a long press.
+    const SHIPPED: &str = r##""controller_mappings"
+{
+	"group" { "id" "28" "mode" "joystick_move" "inputs" { "click" { "activators" { "Full_Press" { "bindings" { "binding" "game_action GameControls smart_sprint, , " } } } } } "gameactions" { "GameControls" "Move" } }
+	"group" { "id" "27" "mode" "joystick_mouse" "gameactions" { "GameControls" "Camera" } "settings" { "sensitivity" "606" } }
+	"group" { "id" "12" "mode" "switches" "inputs" { "right_bumper" { "activators" {
+		"Full_Press" { "bindings" { "binding" "game_action GameControls lastinv, , " } }
+		"Long_Press" { "bindings" { "binding" "game_action GameControls phys_swap, , " } "settings" { "long_press_time" "200" } } } } } }
+	"preset" { "id" "0" "name" "GameControls" "group_source_bindings" { "12" "switch active" "28" "joystick active" "27" "right_joystick active" } }
+}"##;
+
+    #[test]
+    fn the_left_stick_is_called_joystick() {
+        let b = Bindings::parse(SHIPPED).unwrap();
+        let act = b.active("GameControls", &[]);
+        let (source, g) = act.iter().find(|(s, _)| *s == "joystick").unwrap();
+        let pad = Pad {
+            buttons: LS,
+            ly: 32767,
+            ..Default::default()
+        };
+        assert!(pressed(&pad, source, &g.mode, "click"));
+        let (mode, _, y) = analog_value(&pad, source, g, 0.0);
+        assert!(mode == 6 && y > 0.99);
+        assert_eq!(origin(source, "click"), 127);
+        assert_eq!(origin(source, ""), 126);
+    }
+
+    #[test]
+    fn a_stick_as_a_mouse_moves_by_time() {
+        let b = Bindings::parse(SHIPPED).unwrap();
+        let act = b.active("GameControls", &[]);
+        let (source, g) = act.iter().find(|(s, _)| *s == "right_joystick").unwrap();
+        let pad = Pad {
+            rx: 32767,
+            ry: 0,
+            ..Default::default()
+        };
+        let (mode, one, _) = analog_value(&pad, source, g, 0.01);
+        let (_, two, _) = analog_value(&pad, source, g, 0.02);
+        assert_eq!(mode, 4);
+        assert!((one - 6.06 * MOUSE_SPEED * 0.01).abs() < 0.1);
+        assert!((two - 2.0 * one).abs() < 0.01);
+        // Up is negative, like a mouse's.
+        let up = Pad {
+            ry: 32767,
+            ..Default::default()
+        };
+        assert!(analog_value(&up, source, g, 0.01).2 < 0.0);
+    }
+
+    #[test]
+    fn reads_of_one_frame_get_the_same_time() {
+        let mut s = Input::default();
+        let t = Instant::now();
+        let ms = Duration::from_millis;
+        assert_eq!(s.since_read(1, 1, t), 0.0);
+        let dt = s.since_read(1, 1, t + ms(16));
+        assert!((dt - 0.016).abs() < 0.0005);
+        assert_eq!(s.since_read(1, 1, t + ms(17)), dt);
+        assert_eq!(s.since_read(1, 1, t + ms(2000)), 0.0);
+    }
+
+    #[test]
+    fn a_long_press_is_not_a_press_too() {
+        let b = Bindings::parse(SHIPPED).unwrap();
+        let act = b.active("GameControls", &[]);
+        let (_, g) = act.iter().find(|(s, _)| *s == "switch").unwrap();
+        let (_, time, acts) = &g.long[0];
+        assert_eq!(
+            (*time, acts),
+            (Duration::from_millis(200), &vec!["phys_swap".to_string()])
+        );
+        assert_eq!(g.inputs[0].1, vec!["lastinv"]);
+
+        let t = Instant::now();
+        let ms = Duration::from_millis;
+        let mut h = Hold::default();
+        assert_eq!(h.update(true, *time, t), (false, false));
+        assert_eq!(h.update(false, *time, t + ms(100)), (true, false));
+        assert_eq!(h.update(false, *time, t + ms(101)), (true, false));
+        assert_eq!(h.update(false, *time, t + ms(200)), (false, false));
+        assert_eq!(h.update(true, *time, t + ms(300)), (false, false));
+        assert_eq!(h.update(true, *time, t + ms(500)), (false, true));
+        assert_eq!(h.update(false, *time, t + ms(510)), (false, false));
+    }
+
+    /// The places of the Steamworks enums, in the order of EXboxOrigin.
+    #[test]
+    fn buttons_have_steams_numbers() {
+        let stick = |s| {
+            [
+                "",
+                "click",
+                "dpad_north",
+                "dpad_south",
+                "dpad_west",
+                "dpad_east",
+            ]
+            .map(|i| (s, i))
+        };
+        let mut all = ["button_a", "button_b", "button_x", "button_y"]
+            .map(|i| ("button_diamond", i))
+            .to_vec();
+        all.extend(
+            [
+                "left_bumper",
+                "right_bumper",
+                "button_escape",
+                "button_menu",
+            ]
+            .map(|i| ("switch", i)),
+        );
+        all.extend(
+            ["left_trigger", "right_trigger"]
+                .iter()
+                .flat_map(|s| [(*s, ""), (*s, "click")]),
+        );
+        all.extend(stick("left_joystick"));
+        all.extend(stick("right_joystick"));
+        all.extend(["dpad_north", "dpad_south", "dpad_west", "dpad_east"].map(|i| ("dpad", i)));
+        assert_eq!(all.len(), 28);
+        for (n, (source, input)) in all.into_iter().enumerate() {
+            let (t, n) = (std::ptr::null_mut(), n as i32);
+            assert_eq!(origin(source, input), 114 + n, "{source} {input}");
+            assert_eq!(from_xbox_origin(t, 1, n), 114 + n);
+            assert_eq!(old::from_xbox_origin(t, 1, n), 92 + n);
+            assert!(!origin_text(114 + n).is_empty());
+        }
+        assert_eq!(origin("dpad", ""), 142);
+        assert_eq!(from_xbox_origin(std::ptr::null_mut(), 1, 28), 0);
+    }
+
+    #[test]
+    fn analog_data_is_thirteen_bytes() {
+        let mut out = [0xaa; 16];
+        analog_data(std::ptr::null_mut(), out.as_mut_ptr(), 1, 1);
+        assert_eq!(out[13..], [0xaa; 3]);
     }
 }

@@ -1,5 +1,21 @@
 # Changelog
 
+## Unreleased
+
+- Linux games that use Steam Input get their controllers: `steamclient.so` reads
+  them from `/dev/input`, with rumble, and applies the game's own layout for an
+  Xbox pad. Until now such a game was told there is none (Half-Life 2). Windows
+  games under Proton still get none this way and use their own support.
+- Layouts are read as Steam writes them: the left stick is `joystick`, a stick
+  can move like a mouse (`joystick_mouse`, by the time since the last frame and
+  the layout's sensitivity), and an input with a long press does one or the
+  other, not both.
+- Buttons have Steam's numbers, so a game shows the right button's picture. All
+  but the first six were four too high, and `ISteamController` has its own.
+- `GetAnalogActionData` answers 13 bytes, as Steam does. It wrote 16, over 3
+  bytes of a 32-bit Linux game's memory.
+- zbus 5.19.3 and zvariant 5.15.3, for RUSTSEC-2026-0740, -0741 and -0752: a
+  message could cut steamcli off from D-Bus or use up its memory.
 ## 0.1.13 — 2026-12-29
 
 - Games built on old Steamworks SDKs get the interfaces of their own SDK. 118
