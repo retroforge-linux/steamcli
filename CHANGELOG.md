@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.1.16 — 2027-01-01
 
 - `install --os OS --replace` swaps an installed version for another OS's. The
   one installed is removed only once the new one is known to exist, to be in the
